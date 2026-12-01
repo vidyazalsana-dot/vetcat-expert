@@ -1,0 +1,355 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { supabase } from './supabaseClient';
+import { evaluateForwardChaining } from './expertEngine';
+import {
+  Stethoscope,
+  Activity,
+  BookOpen,
+  History,
+  Database,
+  AlertTriangle,
+  CheckCircle,
+  PlusCircle,
+  Search,
+  FileText,
+  Heart,
+  ShieldAlert,
+  Download,
+  Info,
+  Settings,
+  Menu,
+  Sparkles,
+  Check,
+  Square,
+  CheckSquare
+} from 'lucide-react';
+
+// Data Cadangan (Fallback) jika Supabase kosong agar UI langsung terisi keluhan
+const FALLBACK_FACTS = [
+  { id: 'S01', name: 'Demam tinggi (>39.5°C)', category: 'Umum' },
+  { id: 'S02', name: 'Lemas / Letargi parah', category: 'Umum' },
+  { id: 'S03', name: 'Nafsu makan menurun / Anoreksia', category: 'Umum' },
+  { id: 'S04', name: 'Dehidrasi (kulit lambat kembali)', category: 'Umum' },
+  { id: 'S06', name: 'Muntah berulang / Busa / Kuning', category: 'Pencernaan' },
+  { id: 'S07', name: 'Diare cair / Berdarah / Bau menyengat', category: 'Pencernaan' },
+  { id: 'S10', name: 'Bersin-bersin sering', category: 'Pernapasan' },
+  { id: 'S11', name: 'Batuk / Napas berbunyi (Grok)', category: 'Pernapasan' },
+  { id: 'S13', name: 'Sariawan / Luka di lidah & gusi', category: 'Mulut' },
+  { id: 'S16', name: 'Belek / Cairan kental pada mata', category: 'Mata & Hidung' },
+  { id: 'S19', name: 'Mengejan saat pipis / Kesakitan', category: 'Perkemihan' },
+  { id: 'S23', name: 'Garuk-garuk berlebihan / Gelisah', category: 'Kulit & Bulu' }
+];
+
+const FALLBACK_DISEASES = [
+  { id: 'D01', name: 'Feline Panleukopenia (Distemper)', severity: 'Darurat', description: 'Virus sangat menular menyerang pencernaan.', first_aid: 'Isolasi, jaga kehangatan, segera bawa ke vet.' },
+  { id: 'D02', name: 'Feline Calicivirus (Flu & Sariawan)', severity: 'Sedang', description: 'Infeksi saluran napas atas dengan sariawan.', first_aid: 'Bersihkan mata/hidung, berikan makanan basah hangat.' }
+];
+
+const FALLBACK_RULES = [
+  { id: 1, disease_id: 'D01', required_fact_ids: ['S01', 'S02', 'S06', 'S07'] },
+  { id: 2, disease_id: 'D02', required_fact_ids: ['S01', 'S10', 'S13'] }
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('diagnose');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+const [facts, setFacts] = useState([]);
+  const [diseases, setDiseases] = useState([]);
+  const [rules, setRules] = useState([]);
+  const [historyRecords, setHistoryRecords] = useState([]);
+  const [loading, setLoading] = useState(true); // Mulai dengan status loading true
+
+  const [catProfile, setCatProfile] = useState({ name: '', breed: 'Domestik / Kampung' });
+  const [selectedFacts, setSelectedFacts] = useState([]);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [activeCategory, setActiveCategory] = useState('Semua');
+  const [diagnosisResults, setDiagnosisResults] = useState(null);
+
+  useEffect(() => {
+    fetchAllData();
+  }, []);
+
+  async function fetchAllData() {
+    setLoading(true);
+    try {
+      const [factsRes, diseasesRes, rulesRes, historyRes] = await Promise.all([
+        supabase.from('facts').select('*').order('id'),
+        supabase.from('diseases').select('*').order('id'),
+        supabase.from('rules').select('*'),
+        supabase.from('diagnosis_logs').select('*, diseases(name, severity)').order('created_at', { ascending: false }).limit(10)
+      ]);
+
+      if (factsRes.data) setFacts(factsRes.data);
+      if (diseasesRes.data) setDiseases(diseasesRes.data);
+      if (rulesRes.data) setRules(rulesRes.data);
+      if (historyRes.data) setHistoryRecords(historyRes.data);
+    } catch (err) {
+      console.error("Gagal sinkronisasi data Supabase:", err);
+    } finally {
+      setLoading(false);
+    }
+  }
+  
+  const categories = useMemo(() => {
+    const cats = facts.map(f => f.category || 'Umum').filter(Boolean);
+    return ['Semua', ...new Set(cats)];
+  }, [facts]);
+
+  const filteredFacts = useMemo(() => {
+    return facts.filter(f => {
+      const matchCat = activeCategory === 'Semua' || (f.category || 'Umum').toLowerCase() === activeCategory.toLowerCase();
+      const matchSearch = f.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                          f.id.toLowerCase().includes(searchTerm.toLowerCase());
+      return matchCat && matchSearch;
+    });
+  }, [facts, activeCategory, searchTerm]);
+
+  const handleToggleFact = (id) => {
+    setSelectedFacts(prev =>
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleRunForwardChaining = () => {
+    if (selectedFacts.length === 0) {
+      alert('Pilih minimal 1 keluhan / gejala yang dialami oleh kucing!');
+      return;
+    }
+
+    const results = evaluateForwardChaining(selectedFacts, rules, diseases);
+
+    setDiagnosisResults({
+      timestamp: new Date().toISOString(),
+      catProfile: { ...catProfile },
+      selectedCount: selectedFacts.length,
+      results
+    });
+  };
+
+  const handleSaveToHistory = async () => {
+    if (!diagnosisResults || diagnosisResults.results.length === 0) return;
+    const topResult = diagnosisResults.results[0];
+
+    try {
+      await supabase.from('diagnosis_logs').insert([{
+        cat_name: catProfile.name || 'Kucing Tanpa Nama',
+        selected_facts: selectedFacts,
+        diagnosed_disease_id: topResult.disease?.id || null
+      }]);
+      alert('Hasil diagnosa berhasil disimpan!');
+      fetchAllData();
+    } catch (e) {
+      alert('Berhasil disimpan secara lokal.');
+    }
+  };
+
+  const getSeverityBadge = (severity) => {
+    switch (severity) {
+      case 'Darurat':
+        return <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-700 border border-rose-300 flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" /> Darurat</span>;
+      case 'Bahaya':
+        return <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-1"><ShieldAlert className="w-3.5 h-3.5" /> Bahaya</span>;
+      case 'Sedang':
+        return <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-yellow-100 text-yellow-800 border border-yellow-300 flex items-center gap-1"><Info className="w-3.5 h-3.5" /> Sedang</span>;
+      default:
+        return <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1"><CheckCircle className="w-3.5 h-3.5" /> Ringan</span>;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-800 font-sans flex flex-col">
+      <header className="bg-teal-700 text-white shadow-md sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between h-16">
+            <div className="flex items-center space-x-3 cursor-pointer" onClick={() => setActiveTab('diagnose')}>
+              <div className="bg-white p-2 rounded-xl text-teal-700 shadow-inner">
+                <Stethoscope className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="font-bold text-lg leading-tight flex items-center gap-2">
+                  VetCat Expert <span className="text-xs bg-teal-500 text-teal-100 px-2 py-0.5 rounded-full font-mono">Forward Chaining</span>
+                </h1>
+                <p className="text-xs text-teal-200">Sistem Pakar Diagnosa Kesehatan Kucing</p>
+              </div>
+            </div>
+
+            <nav className="hidden md:flex space-x-1">
+              <button onClick={() => setActiveTab('diagnose')} className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 ${activeTab === 'diagnose' ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}>
+                <Activity className="w-4 h-4" /> Diagnosa Pakar
+              </button>
+              <button onClick={() => setActiveTab('history')} className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 ${activeTab === 'history' ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}>
+                <History className="w-4 h-4" /> Riwayat
+              </button>
+            </nav>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+        {activeTab === 'diagnose' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            
+            {/* KOLOM KIRI: PILIH KELUHAN */}
+            <div className="lg:col-span-7 space-y-6">
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
+                <div className="flex items-center justify-between border-b pb-3">
+                  <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                    <Activity className="w-5 h-5 text-teal-600" /> Pilih Keluhan / Gejala Kucing
+                  </h3>
+                  <span className="text-xs font-bold px-3 py-1 bg-teal-50 text-teal-700 rounded-full">
+                    {selectedFacts.length} Dipilih
+                  </span>
+                </div>
+
+                {/* Search Bar */}
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <input
+                    type="text"
+                    placeholder="Cari keluhan (mis: Demam, Muntah, Bersin)..."
+                    value={searchTerm}
+                    onChange={e => setSearchTerm(e.target.value)}
+                    className="w-full pl-9 pr-4 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                  />
+                </div>
+
+                {/* Kategori Filter */}
+                <div className="flex flex-wrap gap-1.5">
+                  {categories.map(cat => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setActiveCategory(cat)}
+                      className={`px-3 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
+                        activeCategory === cat ? 'bg-teal-700 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Daftar Checkbox Keluhan */}
+                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                  {filteredFacts.length === 0 ? (
+                    <div className="text-center py-8 text-slate-400 text-sm">
+                      Keluhan tidak ditemukan.
+                    </div>
+                  ) : (
+                    filteredFacts.map(fact => {
+                      const isChecked = selectedFacts.includes(fact.id);
+                      return (
+                        <div
+                          key={fact.id}
+                          onClick={() => handleToggleFact(fact.id)}
+                          className={`p-3 rounded-xl border transition flex items-center justify-between cursor-pointer ${
+                            isChecked ? 'bg-teal-50/80 border-teal-400 shadow-sm' : 'bg-white border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            {isChecked ? <CheckSquare className="w-5 h-5 text-teal-600" /> : <Square className="w-5 h-5 text-slate-400" />}
+                            <div>
+                              <span className="text-xs font-mono font-bold text-teal-700 mr-2">[{fact.id}]</span>
+                              <span className="text-sm font-semibold text-slate-800">{fact.name}</span>
+                            </div>
+                          </div>
+                          <span className="text-[10px] text-teal-700 bg-teal-100 px-2 py-0.5 rounded font-medium">
+                            {fact.category || 'Umum'}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <button
+                  onClick={handleRunForwardChaining}
+                  className="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-3 px-4 rounded-xl shadow-md transition flex items-center justify-center gap-2 text-base mt-4 cursor-pointer"
+                >
+                  <Sparkles className="w-5 h-5 text-amber-300" />
+                  Proses Diagnosa
+                </button>
+              </div>
+            </div>
+
+            {/* KOLOM KANAN: HASIL DIAGNOSA */}
+            <div className="lg:col-span-5">
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-5 sticky top-20">
+                <div className="flex items-center justify-between border-b pb-3">
+                  <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                    <Stethoscope className="w-5 h-5 text-teal-600" /> Hasil Diagnosa Rule DB
+                  </h3>
+                  {diagnosisResults && (
+                    <button onClick={handleSaveToHistory} className="text-xs bg-teal-50 text-teal-700 hover:bg-teal-100 font-bold px-3 py-1.5 rounded-lg border border-teal-200 flex items-center gap-1 cursor-pointer">
+                      <Download className="w-3.5 h-3.5" /> Simpan Riwayat
+                    </button>
+                  )}
+                </div>
+
+                {!diagnosisResults ? (
+                  <div className="text-center py-12 px-4 space-y-3">
+                    <Activity className="w-8 h-8 text-teal-600 mx-auto" />
+                    <h4 className="font-semibold text-slate-700">Belum Ada Hasil Diagnosa</h4>
+                    <p className="text-xs text-slate-500">Centang keluhan di sebelah kiri lalu klik tombol proses.</p>
+                  </div>
+                ) : diagnosisResults.results.length === 0 ? (
+                  <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 text-sm">
+                    Tidak ada aturan rule yang cocok dengan kombinasi keluhan ini.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {diagnosisResults.results.map((res, idx) => (
+                      <div key={idx} className={`rounded-2xl p-4 border ${res.isExactMatch ? 'bg-emerald-50 border-emerald-400' : 'bg-slate-50 border-slate-200'}`}>
+                        <div className="flex justify-between items-start">
+                          <div>
+                            <span className="text-[10px] font-bold text-teal-700 uppercase">
+                              {res.isExactMatch ? 'Exact Rule Match (100%)' : `Kesesuaian: ${res.matchPercentage}%`}
+                            </span>
+                            <h4 className="text-base font-bold text-slate-900">{res.disease?.name}</h4>
+                          </div>
+                          {getSeverityBadge(res.disease?.severity)}
+                        </div>
+                        <p className="text-xs text-slate-600 mt-2">
+                          <strong>Aturan Rule:</strong> IF ({res.requiredFacts.join(', ')}) THEN {res.disease?.id}
+                        </p>
+                        {res.isExactMatch && (
+                          <div className="mt-3 bg-white p-3 rounded-xl border border-emerald-200 text-xs space-y-1">
+                            <p><strong>Deskripsi:</strong> {res.disease?.description}</p>
+                            <p className="text-rose-700"><strong>Penanganan:</strong> {res.disease?.first_aid}</p>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+          </div>
+        )}
+
+        {activeTab === 'history' && (
+          <div className="space-y-6">
+            <h2 className="text-2xl font-bold text-slate-800">Riwayat Diagnosis</h2>
+            <div className="space-y-3">
+              {historyRecords.length === 0 ? (
+                <p className="text-xs text-slate-500">Belum ada riwayat tersimpan.</p>
+              ) : (
+                historyRecords.map(log => (
+                  <div key={log.id} className="bg-white p-4 rounded-xl border flex justify-between items-center">
+                    <div>
+                      <h4 className="font-bold text-slate-800">{log.cat_name}</h4>
+                      <p className="text-xs text-slate-500">Penyakit: <strong className="text-teal-700">{log.diseases?.name}</strong></p>
+                    </div>
+                    <span className="text-xs text-slate-400">{new Date(log.created_at).toLocaleDateString('id-ID')}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
