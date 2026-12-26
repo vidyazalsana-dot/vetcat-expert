@@ -1,30 +1,43 @@
-// Sistem login pakar.
+// Sistem akun pakar: daftar (sign up), verifikasi email, login, logout, dan riwayat login.
 //
 // Lapisan keamanan:
-// 1. SQL injection     : semua query memakai parameter ($1), dan username hanya boleh
-//                        huruf kecil, angka, titik, garis bawah (dicek sebelum query).
+// 1. SQL injection     : semua query memakai parameter ($1), dan setiap input dicek
+//                        formatnya (username, email, panjang) sebelum menyentuh database.
 // 2. Password          : di-hash dengan scrypt + salt acak 16 byte; dibandingkan dengan
 //                        timingSafeEqual agar waktu respons tidak membocorkan informasi.
 // 3. Enumerasi akun    : username salah dan password salah memberi pesan yang SAMA, dan
 //                        tetap menjalankan scrypt agar waktu responsnya juga sama.
-// 4. Brute force       : maksimal 5 percobaan gagal per 15 menit (per username dan per IP).
+// 4. Brute force/spam  : percobaan login, daftar, dan kirim ulang email dibatasi per IP.
 // 5. Pencurian sesi    : token acak 32 byte di cookie HttpOnly (tidak bisa dibaca JavaScript),
 //                        SameSite=Strict, dan Secure saat production. Database hanya
 //                        menyimpan hash token. Sesi kedaluwarsa setelah 8 jam.
 // 6. CSRF              : setiap request yang mengubah data wajib membawa header
 //                        X-Requested-With, yang tidak bisa dikirim oleh situs lain.
+// 7. Verifikasi email  : akun baru tidak bisa login sebelum link di email diklik. Link
+//                        sekali pakai, berlaku 24 jam, dan hanya hash-nya yang disimpan.
+// 8. Persetujuan       : (bawaan aktif) akun juga harus disetujui developer lewat
+//                        `npm run admin -- approve <username>`. Matikan dengan
+//                        EXPERT_APPROVAL=false di .env.
+// 9. Audit             : setiap login berhasil/gagal, logout, daftar, dan verifikasi dicatat
+//                        di tabel login_logs (waktu, username, IP, browser).
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
-import { pool } from './db.js';
+import { pool, transaction } from './db.js';
+import { sendVerificationEmail } from './mailer.js';
 
 const scrypt = promisify(crypto.scrypt);
 
 export const SESSION_COOKIE = 'vetcat_session';
 const SESSION_HOURS = 8;
+const VERIFY_HOURS = 24;
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
+const EMAIL_RE = /^[^\s@<>()[\],;:"]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const PASSWORD_MIN = 8;
 const PASSWORD_MAX = 128;
 const KEY_LEN = 64;
+
+export const APPROVAL_REQUIRED = process.env.EXPERT_APPROVAL !== 'false';
 
 // ---------- Hash password ----------
 export async function hashPassword(password) {
@@ -44,33 +57,69 @@ async function verifyPassword(password, stored) {
 // Hash palsu untuk dicek saat username tidak ada, agar waktu respons tetap sama.
 const DUMMY_HASH = await hashPassword(crypto.randomBytes(16).toString('hex'));
 
+const hashToken = token => crypto.createHash('sha256').update(token).digest('hex');
+const newToken = () => crypto.randomBytes(32).toString('base64url');
+
+// ---------- Validasi ----------
 export function validateUsername(username) {
   return typeof username === 'string' && USERNAME_RE.test(username);
 }
 
+export function validateEmail(email) {
+  return typeof email === 'string' && email.length <= 254 && EMAIL_RE.test(email);
+}
+
+// Minimal 8 karakter, mengandung huruf dan angka.
 export function validatePassword(password) {
-  return typeof password === 'string' && password.length >= PASSWORD_MIN && password.length <= PASSWORD_MAX;
+  return typeof password === 'string'
+    && password.length >= PASSWORD_MIN
+    && password.length <= PASSWORD_MAX
+    && /[A-Za-z]/.test(password)
+    && /\d/.test(password);
 }
 
-// ---------- Pembatas percobaan login ----------
-const WINDOW_MS = 15 * 60 * 1000;
-const MAX_FAILS = 5;
-const failures = new Map(); // key -> { count, first }
-
-function isLocked(key) {
-  const f = failures.get(key);
-  if (!f) return false;
-  if (Date.now() - f.first > WINDOW_MS) {
-    failures.delete(key);
-    return false;
+class AuthError extends Error {
+  constructor(message, status = 400, extra = {}) {
+    super(message);
+    this.status = status;
+    this.extra = extra;
   }
-  return f.count >= MAX_FAILS;
 }
 
-function recordFailure(key) {
-  const f = failures.get(key);
-  if (!f || Date.now() - f.first > WINDOW_MS) failures.set(key, { count: 1, first: Date.now() });
-  else f.count += 1;
+// ---------- Pembatas percobaan ----------
+function createLimiter(windowMs, max) {
+  const hits = new Map(); // key -> { count, first }
+  const fresh = (key) => {
+    const h = hits.get(key);
+    if (h && Date.now() - h.first > windowMs) hits.delete(key);
+    return hits.get(key);
+  };
+  return {
+    isLocked: key => (fresh(key)?.count || 0) >= max,
+    hit: (key) => {
+      const h = fresh(key);
+      if (h) h.count += 1;
+      else hits.set(key, { count: 1, first: Date.now() });
+    },
+    reset: key => hits.delete(key)
+  };
+}
+
+const loginLimiter = createLimiter(15 * 60 * 1000, 5);   // 5 gagal / 15 menit
+const signupLimiter = createLimiter(60 * 60 * 1000, 5);  // 5 daftar / jam / IP
+const resendLimiter = createLimiter(60 * 60 * 1000, 3);  // 3 kirim ulang / jam
+
+// ---------- Riwayat (audit log) ----------
+// Pencatatan tidak boleh menggagalkan proses utama, jadi error-nya hanya dicetak.
+async function logEvent(req, event, { username = null, expertId = null } = {}) {
+  try {
+    await pool.query(
+      'INSERT INTO login_logs (event, username, expert_id, ip, user_agent) VALUES ($1, $2, $3, $4, $5)',
+      [event, username ? String(username).slice(0, 64) : null, expertId, req.ip, String(req.get('User-Agent') || '').slice(0, 300)]
+    );
+  } catch (err) {
+    console.error('Gagal mencatat login_logs:', err.message);
+  }
 }
 
 // ---------- Cookie ----------
@@ -93,8 +142,6 @@ function cookieOptions() {
   };
 }
 
-const hashToken = token => crypto.createHash('sha256').update(token).digest('hex');
-
 // ---------- Middleware ----------
 
 // Menolak request pengubah data yang tidak membawa header khusus (perlindungan CSRF).
@@ -110,9 +157,9 @@ export function csrfGuard(req, res, next) {
 export async function loadSession(req, res, next) {
   try {
     const token = readCookie(req, SESSION_COOKIE);
-    if (token && /^[A-Za-z0-9_-]{43}$/.test(token)) {
+    if (token && TOKEN_RE.test(token)) {
       const { rows } = await pool.query(
-        `SELECT e.id, e.username
+        `SELECT e.id, e.username, e.full_name
            FROM expert_sessions s JOIN experts e ON e.id = s.expert_id
           WHERE s.token_hash = $1 AND s.expires_at > now()`,
         [hashToken(token)]
@@ -131,21 +178,155 @@ export function requireExpert(req, res, next) {
   next();
 }
 
-// ---------- Route login / logout ----------
+// Membuat token verifikasi baru (token lama milik akun itu dihapus) lalu mengirim email.
+async function issueVerification(db, expert) {
+  const token = newToken();
+  await db.query('DELETE FROM email_verifications WHERE expert_id = $1', [expert.id]);
+  await db.query(
+    `INSERT INTO email_verifications (token_hash, expert_id, expires_at)
+     VALUES ($1, $2, now() + make_interval(hours => $3))`,
+    [hashToken(token), expert.id, VERIFY_HOURS]
+  );
+  await sendVerificationEmail({ to: expert.email, name: expert.full_name || expert.username, token });
+}
+
+const str = v => (typeof v === 'string' ? v : '');
+
+// ---------- Route ----------
 export function authRoutes(app, route) {
-  app.post('/api/auth/login', route(async (req, res) => {
-    const username = typeof req.body.username === 'string' ? req.body.username.trim().toLowerCase() : '';
-    const password = typeof req.body.password === 'string' ? req.body.password : '';
+  // Pesan error dari AuthError dikirim ke pengguna; error lain diteruskan ke penangan umum.
+  const authRoute = fn => route(async (req, res) => {
+    try {
+      await fn(req, res);
+    } catch (err) {
+      if (!(err instanceof AuthError)) throw err;
+      res.status(err.status).json({ error: err.message, ...err.extra });
+    }
+  });
+
+  // ----- Daftar -----
+  app.post('/api/auth/signup', authRoute(async (req, res) => {
+    const ipKey = `ip:${req.ip}`;
+    if (signupLimiter.isLocked(ipKey)) {
+      throw new AuthError('Terlalu banyak pendaftaran dari jaringan ini. Coba lagi nanti.', 429);
+    }
+
+    const fullName = str(req.body.full_name).trim().replace(/\s+/g, ' ');
+    const username = str(req.body.username).trim().toLowerCase();
+    const email = str(req.body.email).trim().toLowerCase();
+    const password = str(req.body.password);
+
+    if (fullName.length < 3 || fullName.length > 100) throw new AuthError('Nama lengkap 3-100 karakter.');
+    if (/[<>]/.test(fullName)) throw new AuthError('Nama lengkap tidak boleh mengandung < atau >.');
+    if (!validateUsername(username)) throw new AuthError('Username 3-32 karakter: huruf kecil, angka, titik, atau garis bawah.');
+    if (!validateEmail(email)) throw new AuthError('Format email tidak valid.');
+    if (!validatePassword(password)) throw new AuthError('Password minimal 8 karakter dan harus berisi huruf serta angka.');
+
+    signupLimiter.hit(ipKey);
+    // Hash dibuat lebih dulu agar waktu respons sama, baik email sudah terdaftar atau belum.
+    const passwordHash = await hashPassword(password);
+    const taken = await pool.query(
+      'SELECT username = $1 AS same_username, lower(email) = $2 AS same_email FROM experts WHERE username = $1 OR lower(email) = $2',
+      [username, email]
+    );
+    if (taken.rows.some(r => r.same_username)) throw new AuthError('Username sudah dipakai, pilih yang lain.', 409);
+
+    const okMessage = { message: `Pendaftaran diterima. Cek email ${email} dan klik link verifikasi (berlaku ${VERIFY_HOURS} jam).` };
+    // Email yang sudah terdaftar tidak diberitahukan, agar orang lain tidak bisa
+    // mengecek email siapa saja yang terdaftar. Responsnya dibuat sama persis.
+    if (taken.rows.some(r => r.same_email)) {
+      await logEvent(req, 'signup_duplicate_email', { username });
+      return res.status(201).json(okMessage);
+    }
+
+    // Akun dan token dibuat dalam satu transaksi: jika email gagal dikirim, akun dibatalkan.
+    const expert = await transaction(async (db) => {
+      const { rows } = await db.query(
+        `INSERT INTO experts (username, full_name, email, password_hash)
+         VALUES ($1, $2, $3, $4) RETURNING id, username, full_name, email`,
+        [username, fullName, email, passwordHash]
+      );
+      try {
+        await issueVerification(db, rows[0]);
+      } catch (err) {
+        console.error('Gagal mengirim email verifikasi:', err.message);
+        throw new AuthError('Email verifikasi gagal dikirim. Periksa alamat email atau coba lagi nanti.', 502);
+      }
+      return rows[0];
+    });
+
+    await logEvent(req, 'signup', { username, expertId: expert.id });
+    res.status(201).json(okMessage);
+  }));
+
+  // ----- Klik link verifikasi -----
+  app.post('/api/auth/verify-email', authRoute(async (req, res) => {
+    const token = str(req.body.token);
+    const invalid = new AuthError('Link verifikasi tidak valid atau sudah kedaluwarsa. Minta link baru dari halaman login.', 400);
+    if (!TOKEN_RE.test(token)) throw invalid;
+
+    const expert = await transaction(async (db) => {
+      const { rows } = await db.query(
+        `SELECT v.expert_id, e.username, e.approved_at
+           FROM email_verifications v JOIN experts e ON e.id = v.expert_id
+          WHERE v.token_hash = $1 AND v.used_at IS NULL AND v.expires_at > now()
+          FOR UPDATE OF v`,
+        [hashToken(token)]
+      );
+      if (!rows[0]) throw invalid;
+      await db.query('UPDATE email_verifications SET used_at = now() WHERE token_hash = $1', [hashToken(token)]);
+      await db.query('UPDATE experts SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1', [rows[0].expert_id]);
+      return rows[0];
+    });
+
+    await logEvent(req, 'email_verified', { username: expert.username, expertId: expert.expert_id });
+    const waiting = APPROVAL_REQUIRED && !expert.approved_at;
+    res.json({
+      message: waiting
+        ? 'Email berhasil diverifikasi. Akun kamu sedang menunggu persetujuan developer sebelum bisa login.'
+        : 'Email berhasil diverifikasi. Silakan login.'
+    });
+  }));
+
+  // ----- Kirim ulang link verifikasi -----
+  app.post('/api/auth/resend-verification', authRoute(async (req, res) => {
+    const email = str(req.body.email).trim().toLowerCase();
+    if (!validateEmail(email)) throw new AuthError('Format email tidak valid.');
+    const keys = [`ip:${req.ip}`, `e:${email}`];
+    if (keys.some(resendLimiter.isLocked)) throw new AuthError('Terlalu sering meminta link. Coba lagi dalam 1 jam.', 429);
+    keys.forEach(resendLimiter.hit);
+
+    const { rows } = await pool.query(
+      'SELECT id, username, full_name, email FROM experts WHERE lower(email) = $1 AND email_verified_at IS NULL',
+      [email]
+    );
+    if (rows[0]) {
+      try {
+        await transaction(db => issueVerification(db, rows[0]));
+        await logEvent(req, 'verification_resent', { username: rows[0].username, expertId: rows[0].id });
+      } catch (err) {
+        console.error('Gagal mengirim ulang email verifikasi:', err.message);
+      }
+    }
+    // Jawaban selalu sama, ada atau tidaknya akun dengan email tersebut.
+    res.json({ message: 'Jika email tersebut terdaftar dan belum diverifikasi, link baru sudah dikirim.' });
+  }));
+
+  // ----- Login -----
+  app.post('/api/auth/login', authRoute(async (req, res) => {
+    const username = str(req.body.username).trim().toLowerCase();
+    const password = str(req.body.password);
     const keys = [`u:${username}`, `ip:${req.ip}`];
 
-    if (keys.some(isLocked)) {
-      return res.status(429).json({ error: 'Terlalu banyak percobaan login. Coba lagi dalam 15 menit.' });
+    if (keys.some(loginLimiter.isLocked)) {
+      await logEvent(req, 'login_locked', { username });
+      throw new AuthError('Terlalu banyak percobaan login. Coba lagi dalam 15 menit.', 429);
     }
 
     let expert = null;
     if (validateUsername(username) && password.length <= PASSWORD_MAX) {
       const { rows } = await pool.query(
-        'SELECT id, username, password_hash FROM experts WHERE username = $1',
+        'SELECT id, username, full_name, email, password_hash, email_verified_at, approved_at FROM experts WHERE username = $1',
         [username]
       );
       expert = rows[0] || null;
@@ -154,31 +335,50 @@ export function authRoutes(app, route) {
     const ok = await verifyPassword(password, expert ? expert.password_hash : DUMMY_HASH);
 
     if (!expert || !ok) {
-      keys.forEach(recordFailure);
-      return res.status(401).json({ error: 'Username atau password salah.' });
+      keys.forEach(loginLimiter.hit);
+      await logEvent(req, 'login_failed', { username, expertId: expert?.id });
+      throw new AuthError('Username atau password salah.', 401);
     }
-    keys.forEach(k => failures.delete(k));
+    keys.forEach(loginLimiter.reset);
 
-    const token = crypto.randomBytes(32).toString('base64url');
+    // Status akun hanya diberitahukan setelah password terbukti benar.
+    if (!expert.email_verified_at) {
+      await logEvent(req, 'login_unverified', { username, expertId: expert.id });
+      throw new AuthError('Email belum diverifikasi. Cek kotak masuk email kamu atau kirim ulang link verifikasi.', 403, {
+        code: 'EMAIL_UNVERIFIED',
+        email: expert.email
+      });
+    }
+    if (APPROVAL_REQUIRED && !expert.approved_at) {
+      await logEvent(req, 'login_pending', { username, expertId: expert.id });
+      throw new AuthError('Akun kamu belum disetujui developer. Hubungi pengelola server.', 403);
+    }
+
+    const token = newToken();
     await pool.query('DELETE FROM expert_sessions WHERE expires_at <= now()');
     await pool.query(
       `INSERT INTO expert_sessions (token_hash, expert_id, expires_at)
        VALUES ($1, $2, now() + make_interval(hours => $3))`,
       [hashToken(token), expert.id, SESSION_HOURS]
     );
+    await pool.query('UPDATE experts SET last_login_at = now() WHERE id = $1', [expert.id]);
+    await logEvent(req, 'login_success', { username, expertId: expert.id });
+
     res.cookie(SESSION_COOKIE, token, cookieOptions());
-    res.json({ username: expert.username });
+    res.json({ username: expert.username, full_name: expert.full_name });
   }));
 
+  // ----- Logout -----
   app.post('/api/auth/logout', route(async (req, res) => {
     const token = readCookie(req, SESSION_COOKIE);
     if (token) await pool.query('DELETE FROM expert_sessions WHERE token_hash = $1', [hashToken(token)]);
+    if (req.expert) await logEvent(req, 'logout', { username: req.expert.username, expertId: req.expert.id });
     const { maxAge: _maxAge, ...opts } = cookieOptions();
     res.clearCookie(SESSION_COOKIE, opts);
     res.json({ ok: true });
   }));
 
   app.get('/api/auth/me', (req, res) => {
-    res.json({ expert: req.expert ? { username: req.expert.username } : null });
+    res.json({ expert: req.expert ? { username: req.expert.username, full_name: req.expert.full_name } : null });
   });
 }

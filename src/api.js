@@ -18,8 +18,13 @@ async function request(method, url, body) {
     body: body ? JSON.stringify(body) : undefined
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !url.startsWith('/api/auth/login')) onUnauthorized();
-  if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+  if (res.status === 401 && !url.startsWith('/api/auth/')) onUnauthorized();
+  if (!res.ok) {
+    const err = new Error(data.error || `Server error (${res.status})`);
+    err.status = res.status;
+    err.data = data; // mis. { code: 'EMAIL_UNVERIFIED', email }
+    throw err;
+  }
   return data;
 }
 
@@ -27,7 +32,9 @@ export const api = {
   me: () => request('GET', '/api/auth/me'),
   login: (username, password) => request('POST', '/api/auth/login', { username, password }),
   logout: () => request('POST', '/api/auth/logout'),
-
+  signup: (form) => request('POST', '/api/auth/signup', form),
+  verifyEmail: (token) => request('POST', '/api/auth/verify-email', { token }),
+  resendVerification: (email) => request('POST', '/api/auth/resend-verification', { email }),
 
   getAll: () => request('GET', '/api/data'),
 

@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     // Semua request ke /api diteruskan ke server Express (server/index.js)
     proxy: {
-      '/api': 'http://127.0.0.1:3001',
+      '/api': { target: 'http://127.0.0.1:3001', xfwd: true },
     },
   },
 })

@@ -26,9 +26,9 @@ if (!validateUsername(username)) {
   process.exit(1);
 }
 
-const password = await askHidden('Password (min. 8 karakter): ');
+const password = await askHidden('Password (min. 8 karakter, huruf + angka): ');
 if (!validatePassword(password)) {
-  console.error('Password harus 8-128 karakter.');
+  console.error('Password minimal 8 karakter dan harus berisi huruf serta angka.');
   process.exit(1);
 }
 const confirm = await askHidden('Ulangi password: ');
@@ -39,7 +39,8 @@ if (password !== confirm) {
 
 const hash = await hashPassword(password);
 const { rows } = await pool.query(
-  `INSERT INTO experts (username, password_hash) VALUES ($1, $2)
+  // Akun yang dibuat langsung oleh developer dianggap sudah terverifikasi dan disetujui.
+  `INSERT INTO experts (username, password_hash, email_verified_at, approved_at) VALUES ($1, $2, now(), now())
    ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash
    RETURNING (xmax = 0) AS created`,
   [username, hash]

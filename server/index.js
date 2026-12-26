@@ -15,6 +15,9 @@ import { csrfGuard, loadSession, requireExpert, authRoutes } from './auth.js';
 
 const app = express();
 app.disable('x-powered-by');
+// Percayai header X-Forwarded-For hanya dari proxy di komputer yang sama (proxy Vite),
+// agar req.ip berisi IP asli pengguna untuk riwayat login dan pembatas percobaan.
+app.set('trust proxy', 'loopback');
 app.use(express.json({ limit: '50kb' }));
 app.use('/api', csrfGuard, loadSession);
 

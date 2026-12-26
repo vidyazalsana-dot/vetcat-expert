@@ -55,7 +55,10 @@ const FALLBACK_RULES = [
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('diagnose');
+  // Link verifikasi email (/?verify=...) langsung membuka tab pakar.
+  const [activeTab, setActiveTab] = useState(
+    () => (new URLSearchParams(window.location.search).has('verify') ? 'expert' : 'diagnose')
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
 const [facts, setFacts] = useState([]);
@@ -72,10 +75,23 @@ const [facts, setFacts] = useState([]);
 
   // Pakar yang sedang login (null = belum login). Status asli disimpan di server.
   const [expert, setExpert] = useState(null);
+  const [authNotice, setAuthNotice] = useState(null);
 
   useEffect(() => {
     fetchAllData();
     api.me().then(res => setExpert(res.expert)).catch(() => setExpert(null));
+
+    // Dibuka dari link verifikasi email: /?verify=<token>
+    const params = new URLSearchParams(window.location.search);
+    const verifyToken = params.get('verify');
+    if (verifyToken) {
+      // Token langsung dihapus dari alamat browser agar tidak tersimpan di riwayat
+      // dan tidak terkirim dua kali.
+      window.history.replaceState(null, '', window.location.pathname);
+      api.verifyEmail(verifyToken)
+        .then(res => setAuthNotice({ type: 'success', text: res.message }))
+        .catch(err => setAuthNotice({ type: 'error', text: err.message }));
+    }
 
     // Jika sesi habis saat sedang bekerja, kembali ke form login.
     setUnauthorizedHandler(() => setExpert(null));
@@ -201,7 +217,7 @@ const [facts, setFacts] = useState([]);
               {expert && (
                 <div className="flex items-center gap-2 pl-3 ml-2 border-l border-teal-500">
                   <span className="text-xs text-teal-100 flex items-center gap-1">
-                    <UserCheck className="w-4 h-4" /> {expert.username}
+                    <UserCheck className="w-4 h-4" /> {expert.full_name || expert.username}
                   </span>
                   <button onClick={handleLogout} className="px-3 py-2 rounded-lg text-sm font-medium text-teal-100 hover:bg-teal-600 flex items-center gap-2 cursor-pointer">
                     <LogOut className="w-4 h-4" /> Keluar
@@ -359,7 +375,7 @@ const [facts, setFacts] = useState([]);
         {activeTab === 'expert' && (
           expert
             ? <ExpertPanel facts={facts} diseases={diseases} rules={rules} onDataChanged={fetchAllData} />
-            : <ExpertLogin onLoggedIn={setExpert} />
+            : <ExpertLogin onLoggedIn={(e) => { setAuthNotice(null); setExpert(e); }} notice={authNotice} />
         )}
 
         {activeTab === 'history' && (
