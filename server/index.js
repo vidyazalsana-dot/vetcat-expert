@@ -79,7 +79,7 @@ app.get('/api/data', route(async (req, res) => {
     pool.query('SELECT id, name, severity, description, first_aid FROM diseases ORDER BY id'),
     pool.query('SELECT id, disease_id, required_fact_ids FROM rules ORDER BY id'),
     pool.query(`
-      SELECT l.id, l.created_at, l.cat_name, l.selected_facts, l.diagnosed_disease_id,
+      SELECT l.id, l.created_at, l.cat_name, l.cat_age_months, l.selected_facts, l.diagnosed_disease_id,
              json_build_object('name', d.name, 'severity', d.severity) AS diseases
       FROM diagnosis_logs l
       LEFT JOIN diseases d ON d.id = l.diagnosed_disease_id
@@ -188,12 +188,16 @@ app.delete('/api/diseases/:id', requireExpert, route(async (req, res) => {
 
 // ---------- Riwayat diagnosa ----------
 app.post('/api/history', route(async (req, res) => {
-  const catName = text(req.body.cat_name, 'Nama kucing', { max: 100 }) || 'Kucing Tanpa Nama';
+  const catName = text(req.body.cat_name, 'Nama kucing', { required: true, max: 100 });
+  const age = req.body.cat_age_months;
+  if (!Number.isInteger(age) || age < 0 || age > 360) {
+    throw new BadRequest('Umur kucing harus diisi (0 bulan - 30 tahun).');
+  }
   const facts = codeList(req.body.selected_facts, 'Gejala');
   const diseaseId = req.body.diagnosed_disease_id ? code(req.body.diagnosed_disease_id, 'Kode penyakit') : null;
   await pool.query(
-    'INSERT INTO diagnosis_logs (cat_name, selected_facts, diagnosed_disease_id) VALUES ($1, $2, $3)',
-    [catName, facts, diseaseId]
+    'INSERT INTO diagnosis_logs (cat_name, cat_age_months, selected_facts, diagnosed_disease_id) VALUES ($1, $2, $3, $4)',
+    [catName, age, facts, diseaseId]
   );
   res.status(201).json({ ok: true });
 }));

@@ -54,6 +54,21 @@ const FALLBACK_RULES = [
   { id: 2, disease_id: 'D02', required_fact_ids: ['S01', 'S10', 'S13'] }
 ];
 
+// Mengubah isian umur (angka + satuan) menjadi jumlah bulan.
+function toMonths(age, unit) {
+  const n = Number(age);
+  return unit === 'tahun' ? Math.round(n * 12) : Math.round(n);
+}
+
+// Menampilkan umur dari jumlah bulan, mis. 30 -> "2 tahun 6 bulan".
+function formatAge(months) {
+  if (months === null || months === undefined) return null;
+  if (months < 12) return `${months} bulan`;
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  return rest ? `${years} tahun ${rest} bulan` : `${years} tahun`;
+}
+
 export default function App() {
   // Link verifikasi email (/?verify=...) langsung membuka tab pakar.
   const [activeTab, setActiveTab] = useState(
@@ -67,7 +82,7 @@ const [facts, setFacts] = useState([]);
   const [historyRecords, setHistoryRecords] = useState([]);
   const [loading, setLoading] = useState(true); // Mulai dengan status loading true
 
-  const [catProfile, setCatProfile] = useState({ name: '', breed: 'Domestik / Kampung' });
+  const [catProfile, setCatProfile] = useState({ name: '', age: '', ageUnit: 'tahun' });
   const [selectedFacts, setSelectedFacts] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeCategory, setActiveCategory] = useState('Semua');
@@ -142,6 +157,21 @@ const [facts, setFacts] = useState([]);
   };
 
   const handleRunForwardChaining = () => {
+    const name = catProfile.name.trim();
+    const ageNum = Number(catProfile.age);
+    if (!name) {
+      alert('Isi nama kucing terlebih dahulu.');
+      return;
+    }
+    if (catProfile.age === '' || !Number.isFinite(ageNum) || ageNum < 0) {
+      alert('Isi umur kucing dengan angka yang benar.');
+      return;
+    }
+    const ageMonths = toMonths(ageNum, catProfile.ageUnit);
+    if (ageMonths > 360) {
+      alert('Umur kucing maksimal 30 tahun.');
+      return;
+    }
     if (selectedFacts.length === 0) {
       alert('Pilih minimal 1 keluhan / gejala yang dialami oleh kucing!');
       return;
@@ -151,7 +181,10 @@ const [facts, setFacts] = useState([]);
 
     setDiagnosisResults({
       timestamp: new Date().toISOString(),
-      catProfile: { ...catProfile },
+      // Data pasien & gejala disalin saat diagnosa diproses, agar yang disimpan
+      // ke riwayat sama persis dengan yang didiagnosa walau form diubah setelahnya.
+      catProfile: { name, ageMonths },
+      selectedFacts: [...selectedFacts],
       selectedCount: selectedFacts.length,
       results
     });
@@ -163,8 +196,9 @@ const [facts, setFacts] = useState([]);
 
     try {
       await api.saveHistory({
-        cat_name: catProfile.name,
-        selected_facts: selectedFacts,
+        cat_name: diagnosisResults.catProfile.name,
+        cat_age_months: diagnosisResults.catProfile.ageMonths,
+        selected_facts: diagnosisResults.selectedFacts,
         diagnosed_disease_id: topResult.disease?.id || null
       });
       alert('Hasil diagnosa berhasil disimpan!');
@@ -235,6 +269,52 @@ const [facts, setFacts] = useState([]);
             
             {/* KOLOM KIRI: PILIH KELUHAN */}
             <div className="lg:col-span-7 space-y-6">
+              {/* Data Kucing */}
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
+                <h3 className="text-base font-bold text-slate-800 flex items-center gap-2 border-b pb-3">
+                  <Heart className="w-5 h-5 text-teal-600" /> Data Kucing
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="cat-name" className="block text-xs font-semibold text-slate-600 mb-1">Nama Kucing *</label>
+                    <input
+                      id="cat-name"
+                      type="text"
+                      maxLength={100}
+                      placeholder="mis: Mochi"
+                      value={catProfile.name}
+                      onChange={e => setCatProfile({ ...catProfile, name: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cat-age" className="block text-xs font-semibold text-slate-600 mb-1">Umur *</label>
+                    <div className="flex gap-2">
+                      <input
+                        id="cat-age"
+                        type="number"
+                        min="0"
+                        max={catProfile.ageUnit === 'tahun' ? 30 : 360}
+                        step={catProfile.ageUnit === 'tahun' ? '0.5' : '1'}
+                        placeholder="mis: 2"
+                        value={catProfile.age}
+                        onChange={e => setCatProfile({ ...catProfile, age: e.target.value })}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                      />
+                      <select
+                        aria-label="Satuan umur"
+                        value={catProfile.ageUnit}
+                        onChange={e => setCatProfile({ ...catProfile, ageUnit: e.target.value })}
+                        className="px-2 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:outline-none bg-white"
+                      >
+                        <option value="bulan">bulan</option>
+                        <option value="tahun">tahun</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
                 <div className="flex items-center justify-between border-b pb-3">
                   <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
@@ -330,6 +410,13 @@ const [facts, setFacts] = useState([]);
                   )}
                 </div>
 
+                {diagnosisResults && (
+                  <p className="text-sm text-slate-600">
+                    Pasien: <strong className="text-slate-800">{diagnosisResults.catProfile.name}</strong>
+                    <span className="text-slate-400"> · {formatAge(diagnosisResults.catProfile.ageMonths)}</span>
+                  </p>
+                )}
+
                 {!diagnosisResults ? (
                   <div className="text-center py-12 px-4 space-y-3">
                     <Activity className="w-8 h-8 text-teal-600 mx-auto" />
@@ -388,7 +475,12 @@ const [facts, setFacts] = useState([]);
                 historyRecords.map(log => (
                   <div key={log.id} className="bg-white p-4 rounded-xl border flex justify-between items-center">
                     <div>
-                      <h4 className="font-bold text-slate-800">{log.cat_name}</h4>
+                      <h4 className="font-bold text-slate-800">
+                        {log.cat_name}
+                        {log.cat_age_months !== null && log.cat_age_months !== undefined && (
+                          <span className="ml-2 text-xs font-normal text-slate-500">({formatAge(log.cat_age_months)})</span>
+                        )}
+                      </h4>
                       <p className="text-xs text-slate-500">Penyakit: <strong className="text-teal-700">{log.diseases?.name}</strong></p>
                     </div>
                     <span className="text-xs text-slate-400">{new Date(log.created_at).toLocaleDateString('id-ID')}</span>
