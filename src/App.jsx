@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api, setUnauthorizedHandler } from './api';
 import { evaluateForwardChaining } from './expertEngine';
 import ExpertPanel from './ExpertPanel';
@@ -16,7 +16,6 @@ import {
   FileText,
   Heart,
   ShieldAlert,
-  Download,
   Info,
   Settings,
   Menu,
@@ -87,6 +86,8 @@ const [facts, setFacts] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeCategory, setActiveCategory] = useState('Semua');
   const [diagnosisResults, setDiagnosisResults] = useState(null);
+  const [saveStatus, setSaveStatus] = useState(null); // { state: 'saving' | 'saved' | 'error', text }
+  const lastSavedKey = useRef(null);
 
   // Pakar yang sedang login (null = belum login). Status asli disimpan di server.
   const [expert, setExpert] = useState(null);
@@ -156,7 +157,7 @@ const [facts, setFacts] = useState([]);
     );
   };
 
-  const handleRunForwardChaining = () => {
+  const handleRunForwardChaining = async () => {
     const name = catProfile.name.trim();
     const ageNum = Number(catProfile.age);
     if (!name) {
@@ -178,33 +179,39 @@ const [facts, setFacts] = useState([]);
     }
 
     const results = evaluateForwardChaining(selectedFacts, rules, diseases);
+    const facts = [...selectedFacts];
 
     setDiagnosisResults({
       timestamp: new Date().toISOString(),
-      // Data pasien & gejala disalin saat diagnosa diproses, agar yang disimpan
+      // Data pasien & gejala disalin saat diagnosa diproses, agar yang tersimpan
       // ke riwayat sama persis dengan yang didiagnosa walau form diubah setelahnya.
       catProfile: { name, ageMonths },
-      selectedFacts: [...selectedFacts],
-      selectedCount: selectedFacts.length,
+      selectedFacts: facts,
+      selectedCount: facts.length,
       results
     });
-  };
 
-  const handleSaveToHistory = async () => {
-    if (!diagnosisResults || diagnosisResults.results.length === 0) return;
-    const topResult = diagnosisResults.results[0];
+    // Riwayat disimpan otomatis. Diagnosa yang sama persis (nama, umur, gejala)
+    // tidak disimpan dua kali bila tombol Proses diklik berulang.
+    const key = JSON.stringify([name.toLowerCase(), ageMonths, [...facts].sort()]);
+    if (key === lastSavedKey.current) {
+      setSaveStatus({ state: 'saved', text: 'Sudah tersimpan di riwayat' });
+      return;
+    }
 
+    setSaveStatus({ state: 'saving', text: 'Menyimpan ke riwayat...' });
     try {
       await api.saveHistory({
-        cat_name: diagnosisResults.catProfile.name,
-        cat_age_months: diagnosisResults.catProfile.ageMonths,
-        selected_facts: diagnosisResults.selectedFacts,
-        diagnosed_disease_id: topResult.disease?.id || null
+        cat_name: name,
+        cat_age_months: ageMonths,
+        selected_facts: facts,
+        diagnosed_disease_id: results[0]?.disease?.id || null
       });
-      alert('Hasil diagnosa berhasil disimpan!');
+      lastSavedKey.current = key;
+      setSaveStatus({ state: 'saved', text: 'Tersimpan otomatis di riwayat' });
       fetchAllData();
     } catch (e) {
-      alert(`Gagal menyimpan riwayat: ${e.message}`);
+      setSaveStatus({ state: 'error', text: `Gagal menyimpan riwayat: ${e.message}` });
     }
   };
 
@@ -403,10 +410,20 @@ const [facts, setFacts] = useState([]);
                   <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
                     <Stethoscope className="w-5 h-5 text-teal-600" /> Hasil Diagnosa Rule DB
                   </h3>
-                  {diagnosisResults && (
-                    <button onClick={handleSaveToHistory} className="text-xs bg-teal-50 text-teal-700 hover:bg-teal-100 font-bold px-3 py-1.5 rounded-lg border border-teal-200 flex items-center gap-1 cursor-pointer">
-                      <Download className="w-3.5 h-3.5" /> Simpan Riwayat
-                    </button>
+                  {saveStatus && (
+                    <span
+                      role="status"
+                      className={`text-xs font-semibold px-3 py-1.5 rounded-lg border flex items-center gap-1 ${
+                        saveStatus.state === 'error'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : saveStatus.state === 'saving'
+                            ? 'bg-slate-50 text-slate-600 border-slate-200'
+                            : 'bg-teal-50 text-teal-700 border-teal-200'
+                      }`}
+                    >
+                      {saveStatus.state === 'error' ? <AlertTriangle className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
+                      {saveStatus.text}
+                    </span>
                   )}
                 </div>
 
@@ -481,7 +498,12 @@ const [facts, setFacts] = useState([]);
                           <span className="ml-2 text-xs font-normal text-slate-500">({formatAge(log.cat_age_months)})</span>
                         )}
                       </h4>
-                      <p className="text-xs text-slate-500">Penyakit: <strong className="text-teal-700">{log.diseases?.name}</strong></p>
+                      <p className="text-xs text-slate-500">
+                        Penyakit:{' '}
+                        {log.diseases?.name
+                          ? <strong className="text-teal-700">{log.diseases.name}</strong>
+                          : <span className="italic">tidak ada aturan yang cocok</span>}
+                      </p>
                     </div>
                     <span className="text-xs text-slate-400">{new Date(log.created_at).toLocaleDateString('id-ID')}</span>
                   </div>
