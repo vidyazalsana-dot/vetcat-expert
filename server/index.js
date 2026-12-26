@@ -8,12 +8,15 @@
 // 3. Setiap input dicek (wajib diisi, panjang maksimal, format kode, nilai yang diizinkan).
 // 4. Server hanya mendengarkan di localhost, jadi tidak bisa diakses dari komputer lain.
 // 5. Pesan error database asli hanya dicetak di terminal, tidak dikirim ke browser.
+// 6. Menambah/mengubah/menghapus gejala dan diagnosa hanya untuk pakar yang login (lihat auth.js).
 import express from 'express';
 import { pool, transaction } from './db.js';
+import { csrfGuard, loadSession, requireExpert, authRoutes } from './auth.js';
 
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '50kb' }));
+app.use('/api', csrfGuard, loadSession);
 
 const SEVERITIES = ['Ringan', 'Sedang', 'Bahaya', 'Darurat'];
 
@@ -63,6 +66,9 @@ async function nextCode(db, table, fallbackPrefix) {
 // Membungkus handler async supaya error otomatis diteruskan ke penangan error di bawah.
 const route = fn => (req, res, next) => fn(req, res).catch(next);
 
+// ---------- Login pakar ----------
+authRoutes(app, route);
+
 // ---------- Ambil semua data ----------
 app.get('/api/data', route(async (req, res) => {
   const [facts, diseases, rules, history] = await Promise.all([
@@ -86,7 +92,7 @@ app.get('/api/data', route(async (req, res) => {
 }));
 
 // ---------- Gejala (facts) ----------
-app.post('/api/facts', route(async (req, res) => {
+app.post('/api/facts', requireExpert, route(async (req, res) => {
   const name = text(req.body.name, 'Nama gejala', { required: true, max: 200 });
   const category = text(req.body.category, 'Kategori', { max: 60 }) || 'Umum';
   const id = await transaction(async (db) => {
@@ -97,7 +103,7 @@ app.post('/api/facts', route(async (req, res) => {
   res.status(201).json({ id });
 }));
 
-app.put('/api/facts/:id', route(async (req, res) => {
+app.put('/api/facts/:id', requireExpert, route(async (req, res) => {
   const id = code(req.params.id, 'Kode gejala');
   const name = text(req.body.name, 'Nama gejala', { required: true, max: 200 });
   const category = text(req.body.category, 'Kategori', { max: 60 }) || 'Umum';
@@ -106,7 +112,7 @@ app.put('/api/facts/:id', route(async (req, res) => {
   res.json({ id });
 }));
 
-app.delete('/api/facts/:id', route(async (req, res) => {
+app.delete('/api/facts/:id', requireExpert, route(async (req, res) => {
   const id = code(req.params.id, 'Kode gejala');
   await transaction(async (db) => {
     // Lepaskan gejala dari semua aturan yang memakainya, baru hapus gejalanya.
@@ -141,7 +147,7 @@ async function saveRule(db, diseaseId, factIds) {
   }
 }
 
-app.post('/api/diseases', route(async (req, res) => {
+app.post('/api/diseases', requireExpert, route(async (req, res) => {
   const d = readDisease(req.body);
   const id = await transaction(async (db) => {
     const newId = await nextCode(db, 'diseases', 'P');
@@ -155,7 +161,7 @@ app.post('/api/diseases', route(async (req, res) => {
   res.status(201).json({ id });
 }));
 
-app.put('/api/diseases/:id', route(async (req, res) => {
+app.put('/api/diseases/:id', requireExpert, route(async (req, res) => {
   const id = code(req.params.id, 'Kode penyakit');
   const d = readDisease(req.body);
   await transaction(async (db) => {
@@ -169,7 +175,7 @@ app.put('/api/diseases/:id', route(async (req, res) => {
   res.json({ id });
 }));
 
-app.delete('/api/diseases/:id', route(async (req, res) => {
+app.delete('/api/diseases/:id', requireExpert, route(async (req, res) => {
   const id = code(req.params.id, 'Kode penyakit');
   // Aturan ikut terhapus otomatis (ON DELETE CASCADE di database).
   const r = await pool.query('DELETE FROM diseases WHERE id = $1', [id]);

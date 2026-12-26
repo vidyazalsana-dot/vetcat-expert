@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { api } from './api';
+import { api, setUnauthorizedHandler } from './api';
 import { evaluateForwardChaining } from './expertEngine';
 import ExpertPanel from './ExpertPanel';
+import ExpertLogin from './ExpertLogin';
 import {
   Stethoscope,
   Activity,
@@ -22,7 +23,9 @@ import {
   Sparkles,
   Check,
   Square,
-  CheckSquare
+  CheckSquare,
+  LogOut,
+  UserCheck
 } from 'lucide-react';
 
 // Data Cadangan (Fallback) jika Supabase kosong agar UI langsung terisi keluhan
@@ -67,9 +70,24 @@ const [facts, setFacts] = useState([]);
   const [activeCategory, setActiveCategory] = useState('Semua');
   const [diagnosisResults, setDiagnosisResults] = useState(null);
 
+  // Pakar yang sedang login (null = belum login). Status asli disimpan di server.
+  const [expert, setExpert] = useState(null);
+
   useEffect(() => {
     fetchAllData();
+    api.me().then(res => setExpert(res.expert)).catch(() => setExpert(null));
+
+    // Jika sesi habis saat sedang bekerja, kembali ke form login.
+    setUnauthorizedHandler(() => setExpert(null));
   }, []);
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } finally {
+      setExpert(null);
+    }
+  };
 
   async function fetchAllData() {
     setLoading(true);
@@ -180,6 +198,16 @@ const [facts, setFacts] = useState([]);
               <button onClick={() => setActiveTab('expert')} className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 ${activeTab === 'expert' ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}>
                 <Database className="w-4 h-4" /> Input Pakar
               </button>
+              {expert && (
+                <div className="flex items-center gap-2 pl-3 ml-2 border-l border-teal-500">
+                  <span className="text-xs text-teal-100 flex items-center gap-1">
+                    <UserCheck className="w-4 h-4" /> {expert.username}
+                  </span>
+                  <button onClick={handleLogout} className="px-3 py-2 rounded-lg text-sm font-medium text-teal-100 hover:bg-teal-600 flex items-center gap-2 cursor-pointer">
+                    <LogOut className="w-4 h-4" /> Keluar
+                  </button>
+                </div>
+              )}
             </nav>
           </div>
         </div>
@@ -329,7 +357,9 @@ const [facts, setFacts] = useState([]);
         )}
 
         {activeTab === 'expert' && (
-          <ExpertPanel facts={facts} diseases={diseases} rules={rules} onDataChanged={fetchAllData} />
+          expert
+            ? <ExpertPanel facts={facts} diseases={diseases} rules={rules} onDataChanged={fetchAllData} />
+            : <ExpertLogin onLoggedIn={setExpert} />
         )}
 
         {activeTab === 'history' && (
