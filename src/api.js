@@ -14,5 +14,13 @@ async function request(method, url, body) {
 export const api = {
   getAll: () => request('GET', '/api/data'),
 
+  addFact: (fact) => request('POST', '/api/facts', fact),
+  updateFact: (id, fact) => request('PUT', `/api/facts/${encodeURIComponent(id)}`, fact),
+  deleteFact: (id) => request('DELETE', `/api/facts/${encodeURIComponent(id)}`),
+
+  addDisease: (disease) => request('POST', '/api/diseases', disease),
+  updateDisease: (id, disease) => request('PUT', `/api/diseases/${encodeURIComponent(id)}`, disease),
+  deleteDisease: (id) => request('DELETE', `/api/diseases/${encodeURIComponent(id)}`),
+
   saveHistory: (log) => request('POST', '/api/history', log)
 };

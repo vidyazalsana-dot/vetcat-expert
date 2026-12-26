@@ -9,11 +9,13 @@
 // 4. Server hanya mendengarkan di localhost, jadi tidak bisa diakses dari komputer lain.
 // 5. Pesan error database asli hanya dicetak di terminal, tidak dikirim ke browser.
 import express from 'express';
-import { pool } from './db.js';
+import { pool, transaction } from './db.js';
 
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '50kb' }));
+
+const SEVERITIES = ['Ringan', 'Sedang', 'Bahaya', 'Darurat'];
 
 // ---------- Validasi input ----------
 class BadRequest extends Error {
@@ -44,6 +46,20 @@ function codeList(value, field) {
   return [...new Set(value.map(v => code(v, field)))];
 }
 
+// Membuat kode berikutnya secara otomatis, mengikuti awalan yang sudah dipakai
+// di tabel (mis. G01 -> G13, P03 -> P04). Tabel dikunci selama transaksi agar dua
+// penyimpanan yang bersamaan tidak mendapat kode yang sama.
+async function nextCode(db, table, fallbackPrefix) {
+  await db.query(`LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE`);
+  const { rows } = await db.query(`SELECT id FROM ${table}`);
+  const parsed = rows.map(r => /^([A-Z]+)(\d+)$/i.exec(r.id)).filter(Boolean);
+  const prefix = parsed[0]?.[1].toUpperCase() || fallbackPrefix;
+  const max = parsed
+    .filter(m => m[1].toUpperCase() === prefix)
+    .reduce((acc, m) => Math.max(acc, Number(m[2])), 0);
+  return `${prefix}${String(max + 1).padStart(2, '0')}`;
+}
+
 // Membungkus handler async supaya error otomatis diteruskan ke penangan error di bawah.
 const route = fn => (req, res, next) => fn(req, res).catch(next);
 
@@ -67,6 +83,98 @@ app.get('/api/data', route(async (req, res) => {
     rules: rules.rows,
     history: history.rows
   });
+}));
+
+// ---------- Gejala (facts) ----------
+app.post('/api/facts', route(async (req, res) => {
+  const name = text(req.body.name, 'Nama gejala', { required: true, max: 200 });
+  const category = text(req.body.category, 'Kategori', { max: 60 }) || 'Umum';
+  const id = await transaction(async (db) => {
+    const newId = await nextCode(db, 'facts', 'G');
+    await db.query('INSERT INTO facts (id, name, category) VALUES ($1, $2, $3)', [newId, name, category]);
+    return newId;
+  });
+  res.status(201).json({ id });
+}));
+
+app.put('/api/facts/:id', route(async (req, res) => {
+  const id = code(req.params.id, 'Kode gejala');
+  const name = text(req.body.name, 'Nama gejala', { required: true, max: 200 });
+  const category = text(req.body.category, 'Kategori', { max: 60 }) || 'Umum';
+  const r = await pool.query('UPDATE facts SET name = $2, category = $3 WHERE id = $1', [id, name, category]);
+  if (r.rowCount === 0) throw new BadRequest(`Gejala ${id} tidak ditemukan.`, 404);
+  res.json({ id });
+}));
+
+app.delete('/api/facts/:id', route(async (req, res) => {
+  const id = code(req.params.id, 'Kode gejala');
+  await transaction(async (db) => {
+    // Lepaskan gejala dari semua aturan yang memakainya, baru hapus gejalanya.
+    await db.query('UPDATE rules SET required_fact_ids = array_remove(required_fact_ids, $1) WHERE $1 = ANY(required_fact_ids)', [id]);
+    const r = await db.query('DELETE FROM facts WHERE id = $1', [id]);
+    if (r.rowCount === 0) throw new BadRequest(`Gejala ${id} tidak ditemukan.`, 404);
+  });
+  res.json({ id });
+}));
+
+// ---------- Diagnosa (diseases + rules) ----------
+function readDisease(body) {
+  const severity = SEVERITIES.includes(body.severity) ? body.severity : 'Sedang';
+  return {
+    name: text(body.name, 'Nama penyakit', { required: true, max: 200 }),
+    severity,
+    description: text(body.description, 'Deskripsi', { max: 2000 }),
+    first_aid: text(body.first_aid, 'Penanganan', { max: 2000 }),
+    fact_ids: codeList(body.fact_ids, 'Gejala penyusun aturan')
+  };
+}
+
+async function saveRule(db, diseaseId, factIds) {
+  // Pastikan semua gejala yang dipilih memang ada.
+  const found = await db.query('SELECT id FROM facts WHERE id = ANY($1)', [factIds]);
+  if (found.rowCount !== factIds.length) throw new BadRequest('Ada gejala yang tidak ditemukan.');
+  const ordered = found.rows.map(r => r.id).sort();
+
+  const updated = await db.query('UPDATE rules SET required_fact_ids = $2 WHERE disease_id = $1', [diseaseId, ordered]);
+  if (updated.rowCount === 0) {
+    await db.query('INSERT INTO rules (disease_id, required_fact_ids) VALUES ($1, $2)', [diseaseId, ordered]);
+  }
+}
+
+app.post('/api/diseases', route(async (req, res) => {
+  const d = readDisease(req.body);
+  const id = await transaction(async (db) => {
+    const newId = await nextCode(db, 'diseases', 'P');
+    await db.query(
+      'INSERT INTO diseases (id, name, severity, description, first_aid) VALUES ($1, $2, $3, $4, $5)',
+      [newId, d.name, d.severity, d.description, d.first_aid]
+    );
+    await saveRule(db, newId, d.fact_ids);
+    return newId;
+  });
+  res.status(201).json({ id });
+}));
+
+app.put('/api/diseases/:id', route(async (req, res) => {
+  const id = code(req.params.id, 'Kode penyakit');
+  const d = readDisease(req.body);
+  await transaction(async (db) => {
+    const r = await db.query(
+      'UPDATE diseases SET name = $2, severity = $3, description = $4, first_aid = $5 WHERE id = $1',
+      [id, d.name, d.severity, d.description, d.first_aid]
+    );
+    if (r.rowCount === 0) throw new BadRequest(`Penyakit ${id} tidak ditemukan.`, 404);
+    await saveRule(db, id, d.fact_ids);
+  });
+  res.json({ id });
+}));
+
+app.delete('/api/diseases/:id', route(async (req, res) => {
+  const id = code(req.params.id, 'Kode penyakit');
+  // Aturan ikut terhapus otomatis (ON DELETE CASCADE di database).
+  const r = await pool.query('DELETE FROM diseases WHERE id = $1', [id]);
+  if (r.rowCount === 0) throw new BadRequest(`Penyakit ${id} tidak ditemukan.`, 404);
+  res.json({ id });
 }));
 
 // ---------- Riwayat diagnosa ----------

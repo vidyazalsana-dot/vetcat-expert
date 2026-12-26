@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { api } from './api';
 import { evaluateForwardChaining } from './expertEngine';
+import ExpertPanel from './ExpertPanel';
 import {
   Stethoscope,
   Activity,
@@ -176,6 +177,9 @@ const [facts, setFacts] = useState([]);
               <button onClick={() => setActiveTab('history')} className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 ${activeTab === 'history' ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}>
                 <History className="w-4 h-4" /> Riwayat
               </button>
+              <button onClick={() => setActiveTab('expert')} className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 ${activeTab === 'expert' ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}>
+                <Database className="w-4 h-4" /> Input Pakar
+              </button>
             </nav>
           </div>
         </div>
@@ -322,6 +326,10 @@ const [facts, setFacts] = useState([]);
             </div>
 
           </div>
+        )}
+
+        {activeTab === 'expert' && (
+          <ExpertPanel facts={facts} diseases={diseases} rules={rules} onDataChanged={fetchAllData} />
         )}
 
         {activeTab === 'history' && (
