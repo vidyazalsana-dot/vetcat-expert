@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { supabase } from './supabaseClient';
+import { api } from './api';
 import { evaluateForwardChaining } from './expertEngine';
 import {
   Stethoscope,
@@ -73,19 +73,14 @@ const [facts, setFacts] = useState([]);
   async function fetchAllData() {
     setLoading(true);
     try {
-      const [factsRes, diseasesRes, rulesRes, historyRes] = await Promise.all([
-        supabase.from('facts').select('*').order('id'),
-        supabase.from('diseases').select('*').order('id'),
-        supabase.from('rules').select('*'),
-        supabase.from('diagnosis_logs').select('*, diseases(name, severity)').order('created_at', { ascending: false }).limit(10)
-      ]);
-
-      if (factsRes.data) setFacts(factsRes.data);
-      if (diseasesRes.data) setDiseases(diseasesRes.data);
-      if (rulesRes.data) setRules(rulesRes.data);
-      if (historyRes.data) setHistoryRecords(historyRes.data);
+      const data = await api.getAll();
+      setFacts(data.facts);
+      setDiseases(data.diseases);
+      setRules(data.rules);
+      setHistoryRecords(data.history);
     } catch (err) {
-      console.error("Gagal sinkronisasi data Supabase:", err);
+      console.error('Gagal mengambil data dari server:', err);
+      alert(`Gagal mengambil data dari server: ${err.message}`);
     } finally {
       setLoading(false);
     }
@@ -132,15 +127,15 @@ const [facts, setFacts] = useState([]);
     const topResult = diagnosisResults.results[0];
 
     try {
-      await supabase.from('diagnosis_logs').insert([{
-        cat_name: catProfile.name || 'Kucing Tanpa Nama',
+      await api.saveHistory({
+        cat_name: catProfile.name,
         selected_facts: selectedFacts,
         diagnosed_disease_id: topResult.disease?.id || null
-      }]);
+      });
       alert('Hasil diagnosa berhasil disimpan!');
       fetchAllData();
     } catch (e) {
-      alert('Berhasil disimpan secara lokal.');
+      alert(`Gagal menyimpan riwayat: ${e.message}`);
     }
   };
 

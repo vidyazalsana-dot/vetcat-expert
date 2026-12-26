@@ -4,4 +4,10 @@ import { defineConfig } from 'vite'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  server: {
+    // Semua request ke /api diteruskan ke server Express (server/index.js)
+    proxy: {
+      '/api': 'http://127.0.0.1:3001',
+    },
+  },
 })
