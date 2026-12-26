@@ -159,7 +159,7 @@ export async function loadSession(req, res, next) {
     const token = readCookie(req, SESSION_COOKIE);
     if (token && TOKEN_RE.test(token)) {
       const { rows } = await pool.query(
-        `SELECT e.id, e.username, e.full_name
+        `SELECT e.id, e.username, e.full_name, e.role
            FROM expert_sessions s JOIN experts e ON e.id = s.expert_id
           WHERE s.token_hash = $1 AND s.expires_at > now()`,
         [hashToken(token)]
@@ -177,6 +177,16 @@ export function requireExpert(req, res, next) {
   if (!req.expert) return res.status(401).json({ error: 'Silakan login sebagai pakar terlebih dahulu.' });
   next();
 }
+
+// Hanya pakar penuh yang boleh mengubah basis pengetahuan.
+// Akun demo (role viewer) ditolak di server, bukan hanya disembunyikan tombolnya.
+export function requireEditor(req, res, next) {
+  if (!req.expert) return res.status(401).json({ error: 'Silakan login sebagai pakar terlebih dahulu.' });
+  if (req.expert.role !== 'expert') return res.status(403).json({ error: 'Akun demo hanya bisa melihat data, tidak bisa mengubahnya.' });
+  next();
+}
+
+const publicExpert = (e) => ({ username: e.username, full_name: e.full_name, role: e.role });
 
 // Membuat token verifikasi baru (token lama milik akun itu dihapus) lalu mengirim email.
 async function issueVerification(db, expert) {
@@ -326,7 +336,7 @@ export function authRoutes(app, route) {
     let expert = null;
     if (validateUsername(username) && password.length <= PASSWORD_MAX) {
       const { rows } = await pool.query(
-        'SELECT id, username, full_name, email, password_hash, email_verified_at, approved_at FROM experts WHERE username = $1',
+        'SELECT id, username, full_name, email, role, password_hash, email_verified_at, approved_at FROM experts WHERE username = $1',
         [username]
       );
       expert = rows[0] || null;
@@ -365,7 +375,7 @@ export function authRoutes(app, route) {
     await logEvent(req, 'login_success', { username, expertId: expert.id });
 
     res.cookie(SESSION_COOKIE, token, cookieOptions());
-    res.json({ username: expert.username, full_name: expert.full_name });
+    res.json(publicExpert(expert));
   }));
 
   // ----- Logout -----
@@ -379,6 +389,6 @@ export function authRoutes(app, route) {
   }));
 
   app.get('/api/auth/me', (req, res) => {
-    res.json({ expert: req.expert ? { username: req.expert.username, full_name: req.expert.full_name } : null });
+    res.json({ expert: req.expert ? publicExpert(req.expert) : null });
   });
 }

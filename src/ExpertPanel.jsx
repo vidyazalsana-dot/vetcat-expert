@@ -35,7 +35,7 @@ const emptyFact = { name: '', category: 'Umum' };
 // fact_cf: CF pakar per gejala, mis. { G01: '0.8' } (string selama diketik di form).
 const emptyDisease = { name: '', severity: 'Sedang', description: '', first_aid: '', fact_ids: [], fact_cf: {} };
 
-export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
+export default function ExpertPanel({ facts, diseases, rules, onDataChanged, readOnly = false }) {
   const [section, setSection] = useState('dashboard');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
@@ -229,6 +229,13 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
         </div>
       </div>
 
+      {readOnly && (
+        <div className="rounded-xl p-3 text-sm border bg-sky-50 border-sky-200 text-sky-900">
+          <strong>Mode demo (baca saja).</strong> Kamu bisa melihat dashboard, gejala, dan aturan diagnosa,
+          tetapi tidak bisa menambah, mengubah, atau menghapus data.
+        </div>
+      )}
+
       {message && (
         <div className={`rounded-xl p-3 text-sm border ${message.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
           {message.text}
@@ -240,7 +247,7 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
       {section === 'facts' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Form gejala */}
-          <form onSubmit={handleSaveFact} className="lg:col-span-4 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4 h-fit">
+          {!readOnly && <form onSubmit={handleSaveFact} className="lg:col-span-4 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4 h-fit">
             <h3 className="font-bold text-slate-800 flex items-center gap-2 border-b pb-3">
               <PlusCircle className="w-5 h-5 text-teal-600" />
               {editingFactId ? `Edit Gejala ${editingFactId}` : 'Tambah Gejala Baru'}
@@ -287,10 +294,10 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
                 </button>
               )}
             </div>
-          </form>
+          </form>}
 
           {/* Tabel gejala */}
-          <div className="lg:col-span-8 bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+          <div className={`${readOnly ? 'lg:col-span-12' : 'lg:col-span-8'} bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden`}>
             <table className="w-full text-sm">
               <thead className="bg-slate-100 text-slate-600 text-xs uppercase">
                 <tr>
@@ -310,8 +317,8 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
                     <td className="px-4 py-2"><span className="text-[11px] bg-teal-100 text-teal-700 px-2 py-0.5 rounded">{f.category || 'Umum'}</span></td>
                     <td className="px-4 py-2">
                       <div className="flex justify-end gap-1">
-                        <button onClick={() => handleEditFact(f)} title="Edit" className="p-1.5 rounded hover:bg-slate-100 text-slate-600 cursor-pointer"><Pencil className="w-4 h-4" /></button>
-                        <button onClick={() => handleDeleteFact(f)} disabled={saving} title="Hapus" className="p-1.5 rounded hover:bg-rose-50 text-rose-600 cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                        {!readOnly && <><button onClick={() => handleEditFact(f)} title="Edit" className="p-1.5 rounded hover:bg-slate-100 text-slate-600 cursor-pointer"><Pencil className="w-4 h-4" /></button>
+                        <button onClick={() => handleDeleteFact(f)} disabled={saving} title="Hapus" className="p-1.5 rounded hover:bg-rose-50 text-rose-600 cursor-pointer"><Trash2 className="w-4 h-4" /></button></>}
                       </div>
                     </td>
                   </tr>
@@ -325,7 +332,7 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
       {section === 'diseases' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Form diagnosa */}
-          <form onSubmit={handleSaveDisease} className="lg:col-span-5 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4 h-fit">
+          {!readOnly && <form onSubmit={handleSaveDisease} className="lg:col-span-5 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4 h-fit">
             <h3 className="font-bold text-slate-800 flex items-center gap-2 border-b pb-3">
               <PlusCircle className="w-5 h-5 text-teal-600" />
               {editingDiseaseId ? `Edit Diagnosa ${editingDiseaseId}` : 'Tambah Diagnosa Baru'}
@@ -449,10 +456,10 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
                 </button>
               )}
             </div>
-          </form>
+          </form>}
 
           {/* Daftar diagnosa */}
-          <div className="lg:col-span-7 space-y-3">
+          <div className={`${readOnly ? 'lg:col-span-12' : 'lg:col-span-7'} space-y-3`}>
             {diseases.length === 0 ? (
               <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-400 text-sm">Belum ada data diagnosa.</div>
             ) : diseases.map(d => {
@@ -466,8 +473,8 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
                       <h4 className="font-bold text-slate-900">{d.name}</h4>
                     </div>
                     <div className="flex gap-1 shrink-0">
-                      <button onClick={() => handleEditDisease(d)} title="Edit" className="p-1.5 rounded hover:bg-slate-100 text-slate-600 cursor-pointer"><Pencil className="w-4 h-4" /></button>
-                      <button onClick={() => handleDeleteDisease(d)} disabled={saving} title="Hapus" className="p-1.5 rounded hover:bg-rose-50 text-rose-600 cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                      {!readOnly && <><button onClick={() => handleEditDisease(d)} title="Edit" className="p-1.5 rounded hover:bg-slate-100 text-slate-600 cursor-pointer"><Pencil className="w-4 h-4" /></button>
+                      <button onClick={() => handleDeleteDisease(d)} disabled={saving} title="Hapus" className="p-1.5 rounded hover:bg-rose-50 text-rose-600 cursor-pointer"><Trash2 className="w-4 h-4" /></button></>}
                     </div>
                   </div>
                   {d.description && <p className="text-xs text-slate-600 mt-1">{d.description}</p>}

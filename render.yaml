@@ -1,0 +1,35 @@
+# Konfigurasi deploy Render (Blueprint). Satu layanan web:
+# Express melayani hasil build React (dist/) sekaligus API /api, database di Neon.
+services:
+  - type: web
+    name: vetcat-expert
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev && npm run build && node server/migrate.js
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "1"
+      - key: EXPERT_APPROVAL
+        value: "true"
+      # Nilai rahasia diisi manual di dashboard Render (sync: false = tidak disimpan di repo)
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false

@@ -6,19 +6,41 @@
 // 2. Semua query memakai parameter ($1, $2, ...), bukan menyambung string,
 //    sehingga aman dari SQL injection.
 // 3. Setiap input dicek (wajib diisi, panjang maksimal, format kode, nilai yang diizinkan).
-// 4. Server hanya mendengarkan di localhost, jadi tidak bisa diakses dari komputer lain.
+// 4. Saat pengembangan, server hanya mendengarkan di localhost. Saat online (HOST=0.0.0.0)
+//    server berada di belakang proxy hosting yang memakai HTTPS.
 // 5. Pesan error database asli hanya dicetak di terminal, tidak dikirim ke browser.
 // 6. Menambah/mengubah/menghapus gejala dan diagnosa hanya untuk pakar yang login (lihat auth.js).
 import express from 'express';
 import { pool, transaction } from './db.js';
-import { csrfGuard, loadSession, requireExpert, authRoutes } from './auth.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { csrfGuard, loadSession, requireExpert, requireEditor, authRoutes } from './auth.js';
 import { evaluateForwardChaining, USER_CF_OPTIONS } from '../src/expertEngine.js';
 
 const app = express();
 app.disable('x-powered-by');
-// Percayai header X-Forwarded-For hanya dari proxy di komputer yang sama (proxy Vite),
-// agar req.ip berisi IP asli pengguna untuk riwayat login dan pembatas percobaan.
-app.set('trust proxy', 'loopback');
+// Percayai header X-Forwarded-For hanya dari proxy yang dikenal, agar req.ip berisi IP asli
+// pengguna untuk riwayat login dan pembatas percobaan login.
+//   Lokal  : proxy Vite di komputer yang sama ('loopback').
+//   Online : TRUST_PROXY=1 (satu lapis proxy hosting, misalnya Render).
+const trustProxy = process.env.TRUST_PROXY;
+app.set('trust proxy', trustProxy ? (/^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy) : 'loopback');
+
+// Header keamanan dasar untuk semua respons.
+const isProduction = process.env.NODE_ENV === 'production';
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'same-origin',
+    'Content-Security-Policy':
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+      "connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+  });
+  if (isProduction) res.set('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  next();
+});
 app.use(express.json({ limit: '50kb' }));
 app.use('/api', csrfGuard, loadSession);
 
@@ -96,7 +118,7 @@ app.get('/api/data', route(async (req, res) => {
 }));
 
 // ---------- Gejala (facts) ----------
-app.post('/api/facts', requireExpert, route(async (req, res) => {
+app.post('/api/facts', requireEditor, route(async (req, res) => {
   const name = text(req.body.name, 'Nama gejala', { required: true, max: 200 });
   const category = text(req.body.category, 'Kategori', { max: 60 }) || 'Umum';
   const id = await transaction(async (db) => {
@@ -107,7 +129,7 @@ app.post('/api/facts', requireExpert, route(async (req, res) => {
   res.status(201).json({ id });
 }));
 
-app.put('/api/facts/:id', requireExpert, route(async (req, res) => {
+app.put('/api/facts/:id', requireEditor, route(async (req, res) => {
   const id = code(req.params.id, 'Kode gejala');
   const name = text(req.body.name, 'Nama gejala', { required: true, max: 200 });
   const category = text(req.body.category, 'Kategori', { max: 60 }) || 'Umum';
@@ -116,7 +138,7 @@ app.put('/api/facts/:id', requireExpert, route(async (req, res) => {
   res.json({ id });
 }));
 
-app.delete('/api/facts/:id', requireExpert, route(async (req, res) => {
+app.delete('/api/facts/:id', requireEditor, route(async (req, res) => {
   const id = code(req.params.id, 'Kode gejala');
   await transaction(async (db) => {
     // Lepaskan gejala dari semua aturan yang memakainya, baru hapus gejalanya.
@@ -172,7 +194,7 @@ async function saveRule(db, diseaseId, factIds, rawCf) {
   }
 }
 
-app.post('/api/diseases', requireExpert, route(async (req, res) => {
+app.post('/api/diseases', requireEditor, route(async (req, res) => {
   const d = readDisease(req.body);
   const id = await transaction(async (db) => {
     const newId = await nextCode(db, 'diseases', 'P');
@@ -186,7 +208,7 @@ app.post('/api/diseases', requireExpert, route(async (req, res) => {
   res.status(201).json({ id });
 }));
 
-app.put('/api/diseases/:id', requireExpert, route(async (req, res) => {
+app.put('/api/diseases/:id', requireEditor, route(async (req, res) => {
   const id = code(req.params.id, 'Kode penyakit');
   const d = readDisease(req.body);
   await transaction(async (db) => {
@@ -200,7 +222,7 @@ app.put('/api/diseases/:id', requireExpert, route(async (req, res) => {
   res.json({ id });
 }));
 
-app.delete('/api/diseases/:id', requireExpert, route(async (req, res) => {
+app.delete('/api/diseases/:id', requireEditor, route(async (req, res) => {
   const id = code(req.params.id, 'Kode penyakit');
   // Aturan ikut terhapus otomatis (ON DELETE CASCADE di database).
   const r = await pool.query('DELETE FROM diseases WHERE id = $1', [id]);
@@ -298,9 +320,21 @@ app.post('/api/history', route(async (req, res) => {
   res.status(201).json({ diagnosed_disease_id: top?.disease.id || null, cf: top ? top.cf : null });
 }));
 
-// ---------- Penangan error ----------
+// Dipakai hosting untuk mengecek server masih hidup (tanpa menyentuh database).
+app.get('/healthz', (req, res) => res.json({ ok: true }));
+
 app.use('/api', (req, res) => res.status(404).json({ error: 'Endpoint tidak ditemukan.' }));
 
+// ---------- Aplikasi web (hasil npm run build) ----------
+// Saat online, server ini juga mengirim halaman React dari folder dist/,
+// sehingga aplikasi dan API berada di satu alamat (cookie login tetap bekerja).
+const distDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
+if (fs.existsSync(path.join(distDir, 'index.html'))) {
+  app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+  app.get(/.*/, (req, res) => res.sendFile(path.join(distDir, 'index.html')));
+}
+
+// ---------- Penangan error ----------
 app.use((err, req, res, _next) => {
   if (err instanceof BadRequest) return res.status(err.status).json({ error: err.message });
   // Kode error PostgreSQL yang umum diterjemahkan menjadi pesan yang mudah dipahami.
@@ -311,7 +345,9 @@ app.use((err, req, res, _next) => {
   res.status(500).json({ error: 'Terjadi kesalahan di server. Lihat terminal untuk detailnya.' });
 });
 
-const PORT = Number(process.env.API_PORT) || 3001;
-app.listen(PORT, '127.0.0.1', () => {
-  console.log(`API VetCat berjalan di http://127.0.0.1:${PORT}`);
+// Lokal: 127.0.0.1:3001. Online: hosting mengisi PORT, dan HOST=0.0.0.0.
+const PORT = Number(process.env.PORT || process.env.API_PORT) || 3001;
+const HOST = process.env.HOST || '127.0.0.1';
+app.listen(PORT, HOST, () => {
+  console.log(`VetCat berjalan di http://${HOST}:${PORT}${isProduction ? ' (production)' : ''}`);
 });

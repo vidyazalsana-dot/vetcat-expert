@@ -56,13 +56,14 @@ async function showLogs(args) {
 
 async function showAccounts() {
   const { rows } = await pool.query(
-    `SELECT username, full_name, email, created_at, email_verified_at, approved_at, last_login_at
+    `SELECT username, full_name, email, role, created_at, email_verified_at, approved_at, last_login_at
        FROM experts ORDER BY created_at`
   );
   if (rows.length === 0) return console.log('Belum ada akun pakar.');
   console.table(rows.map(r => ({
     Username: r.username,
     Nama: r.full_name || '-',
+    Peran: r.role === 'viewer' ? 'demo' : 'pakar',
     Email: r.email || '-',
     Daftar: fmt(r.created_at),
     'Email OK': r.email_verified_at ? 'Ya' : 'Belum',

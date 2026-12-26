@@ -673,7 +673,7 @@ const [facts, setFacts] = useState([]);
 
         {activeTab === 'expert' && (
           expert
-            ? <ExpertPanel facts={facts} diseases={diseases} rules={rules} onDataChanged={fetchAllData} />
+            ? <ExpertPanel facts={facts} diseases={diseases} rules={rules} onDataChanged={fetchAllData} readOnly={expert.role === 'viewer'} />
             : <ExpertLogin onLoggedIn={(e) => { setAuthNotice(null); setExpert(e); }} notice={authNotice} />
         )}
 
