@@ -1,1 +1,13 @@
 @import "tailwindcss";
+
+/* Tailwind v4 memakai warna teks sebagai warna garis bawaan (v3: abu-abu muda).
+   Kembalikan ke abu-abu agar garis tabel dan kartu tidak hitam pekat. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+}
