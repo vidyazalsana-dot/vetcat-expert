@@ -19,6 +19,7 @@ import {
   Info,
   Settings,
   Menu,
+  X,
   Sparkles,
   Check,
   Square,
@@ -90,6 +91,7 @@ const [facts, setFacts] = useState([]);
   const [diagnosisResults, setDiagnosisResults] = useState(null);
   const [saveStatus, setSaveStatus] = useState(null); // { state: 'saving' | 'saved' | 'error', text }
   const lastSavedKey = useRef(null);
+  const resultsRef = useRef(null);
 
   // Pakar yang sedang login (null = belum login). Status asli disimpan di server.
   const [expert, setExpert] = useState(null);
@@ -114,6 +116,26 @@ const [facts, setFacts] = useState([]);
     // Jika sesi habis saat sedang bekerja, kembali ke form login.
     setUnauthorizedHandler(() => setExpert(null));
   }, []);
+
+  // Menu navigasi (dipakai di desktop dan HP).
+  const NAV_ITEMS = [
+    { key: 'diagnose', label: 'Diagnosa Pakar', icon: Activity },
+    { key: 'history', label: 'Riwayat', icon: History },
+    { key: 'expert', label: 'Input Pakar', icon: Database }
+  ];
+
+  const goTo = (tab) => {
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+  };
+
+  // Menu HP bisa ditutup dengan tombol Escape.
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+    const onKey = e => { if (e.key === 'Escape') setMobileMenuOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileMenuOpen]);
 
   const handleLogout = async () => {
     try {
@@ -152,6 +174,10 @@ const [facts, setFacts] = useState([]);
       return matchCat && matchSearch;
     });
   }, [facts, activeCategory, searchTerm]);
+
+  // Nama gejala dan label keyakinan, untuk fasilitas penjelasan.
+  const factNames = useMemo(() => Object.fromEntries(facts.map(f => [f.id, f.name])), [facts]);
+  const cfLabel = v => USER_CF_OPTIONS.find(o => o.value === Number(v))?.label || v;
 
   const handleToggleFact = (id) => {
     setAnswers(prev => {
@@ -201,6 +227,11 @@ const [facts, setFacts] = useState([]);
       results
     });
 
+    // Di layar kecil, panel hasil ada di bawah daftar gejala: gulir otomatis ke sana.
+    if (window.matchMedia('(max-width: 1023px)').matches) {
+      requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    }
+
     // Riwayat disimpan otomatis. Diagnosa yang sama persis (nama, umur, gejala)
     // tidak disimpan dua kali bila tombol Proses diklik berulang.
     const key = JSON.stringify([name.toLowerCase(), ageMonths, Object.entries(answered).sort()]);
@@ -242,28 +273,30 @@ const [facts, setFacts] = useState([]);
       <header className="bg-teal-700 text-white shadow-md sticky top-0 z-50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
-            <div className="flex items-center space-x-3 cursor-pointer" onClick={() => setActiveTab('diagnose')}>
+            <div className="flex items-center space-x-3 cursor-pointer min-w-0" onClick={() => goTo('diagnose')}>
               <div className="bg-white p-2 rounded-xl text-teal-700 shadow-inner">
                 <Stethoscope className="w-6 h-6" />
               </div>
               <div>
                 <h1 className="font-bold text-lg leading-tight flex items-center gap-2">
-                  VetCat Expert <span className="text-xs bg-teal-500 text-teal-100 px-2 py-0.5 rounded-full font-mono">Forward Chaining</span>
+                  VetCat Expert <span className="hidden sm:inline text-xs bg-teal-500 text-teal-100 px-2 py-0.5 rounded-full font-mono">Forward Chaining</span>
                 </h1>
                 <p className="text-xs text-teal-200">Sistem Pakar Diagnosa Kesehatan Kucing</p>
               </div>
             </div>
 
-            <nav className="hidden md:flex space-x-1">
-              <button onClick={() => setActiveTab('diagnose')} className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 ${activeTab === 'diagnose' ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}>
-                <Activity className="w-4 h-4" /> Diagnosa Pakar
-              </button>
-              <button onClick={() => setActiveTab('history')} className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 ${activeTab === 'history' ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}>
-                <History className="w-4 h-4" /> Riwayat
-              </button>
-              <button onClick={() => setActiveTab('expert')} className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 ${activeTab === 'expert' ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}>
-                <Database className="w-4 h-4" /> Input Pakar
-              </button>
+            {/* Navigasi desktop */}
+            <nav className="hidden md:flex space-x-1" aria-label="Navigasi utama">
+              {NAV_ITEMS.map(({ key, label, icon: Icon }) => (
+                <button
+                  key={key}
+                  onClick={() => goTo(key)}
+                  aria-current={activeTab === key ? 'page' : undefined}
+                  className={`px-3 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2 cursor-pointer ${activeTab === key ? 'bg-teal-800 text-white' : 'text-teal-100 hover:bg-teal-600'}`}
+                >
+                  <Icon className="w-4 h-4" /> {label}
+                </button>
+              ))}
               {expert && (
                 <div className="flex items-center gap-2 pl-3 ml-2 border-l border-teal-500">
                   <span className="text-xs text-teal-100 flex items-center gap-1">
@@ -275,8 +308,47 @@ const [facts, setFacts] = useState([]);
                 </div>
               )}
             </nav>
+
+            {/* Tombol menu HP */}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(open => !open)}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-menu"
+              aria-label={mobileMenuOpen ? 'Tutup menu' : 'Buka menu'}
+              className="md:hidden p-2 -mr-2 rounded-lg text-teal-50 hover:bg-teal-600 cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+            </button>
           </div>
         </div>
+
+        {/* Menu HP */}
+        {mobileMenuOpen && (
+          <nav id="mobile-menu" aria-label="Navigasi utama" className="md:hidden border-t border-teal-600 bg-teal-700 px-4 pb-4 pt-2 space-y-1 shadow-lg">
+            {NAV_ITEMS.map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                onClick={() => goTo(key)}
+                aria-current={activeTab === key ? 'page' : undefined}
+                className={`w-full px-3 py-3 rounded-lg text-base font-medium flex items-center gap-3 cursor-pointer ${activeTab === key ? 'bg-teal-800 text-white' : 'text-teal-50 hover:bg-teal-600'}`}
+              >
+                <Icon className="w-5 h-5" /> {label}
+              </button>
+            ))}
+            {expert && (
+              <div className="mt-2 pt-3 border-t border-teal-600 flex items-center justify-between gap-2">
+                <span className="text-sm text-teal-100 flex items-center gap-2 min-w-0">
+                  <UserCheck className="w-5 h-5 shrink-0" />
+                  <span className="truncate">{expert.full_name || expert.username}</span>
+                </span>
+                <button onClick={() => { setMobileMenuOpen(false); handleLogout(); }} className="px-3 py-2 rounded-lg text-sm font-medium text-teal-50 hover:bg-teal-600 flex items-center gap-2 cursor-pointer shrink-0">
+                  <LogOut className="w-4 h-4" /> Keluar
+                </button>
+              </div>
+            )}
+          </nav>
+        )}
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
@@ -429,10 +501,10 @@ const [facts, setFacts] = useState([]);
 
             {/* KOLOM KANAN: HASIL DIAGNOSA */}
             <div className="lg:col-span-5">
-              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-5 sticky top-20">
-                <div className="flex items-center justify-between border-b pb-3">
-                  <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                    <Stethoscope className="w-5 h-5 text-teal-600" /> Hasil Diagnosa Rule DB
+              <div ref={resultsRef} className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-5 lg:sticky lg:top-20 scroll-mt-20">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                  <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2 whitespace-nowrap">
+                    <Stethoscope className="w-5 h-5 text-teal-600" /> Hasil Diagnosa
                   </h3>
                   {saveStatus && (
                     <span
@@ -497,6 +569,56 @@ const [facts, setFacts] = useState([]);
                               Gejala cocok {res.matchedFacts.length} dari {res.requiredFacts.length} ({res.matchPercentage}%)
                             </p>
                           </div>
+
+                          {/* Fasilitas penjelasan: mengapa sistem sampai pada kesimpulan ini */}
+                          <details className="mt-3 text-xs" open={top}>
+                            <summary className="cursor-pointer text-teal-700 font-semibold">Mengapa {res.disease?.name}?</summary>
+                            <div className="mt-2 space-y-2 text-slate-700">
+                              <p>
+                                Aturan <strong>R{res.ruleId}</strong> terpicu karena <strong>{res.matchedFacts.length} dari {res.requiredFacts.length}</strong> gejala
+                                syaratnya dialami kucing. Dari tingkat keyakinan setiap gejala, sistem menghitung
+                                keyakinan <strong>{res.cfPercent.toLocaleString('id-ID')}%</strong> ({res.interpretation.toLowerCase()}).
+                              </p>
+
+                              <div>
+                                <p className="font-semibold text-slate-800">Gejala yang terpenuhi</p>
+                                <ul className="mt-1 space-y-1">
+                                  {res.steps.map(st => (
+                                    <li key={st.factId} className="flex items-start gap-1.5">
+                                      <CheckCircle className="w-3.5 h-3.5 text-emerald-600 mt-0.5 shrink-0" aria-hidden="true" />
+                                      <span>
+                                        <span className="font-mono text-teal-700">{st.factId}</span> {factNames[st.factId] || ''}
+                                        <span className="text-slate-500"> — {cfLabel(st.cfUser).toLowerCase()} ({st.cfUser}), bobot pakar {st.cfExpert}</span>
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+
+                              <div>
+                                <p className="font-semibold text-slate-800">Gejala yang belum terpenuhi</p>
+                                {res.missingFacts.length === 0 ? (
+                                  <p className="mt-1 text-slate-500">Semua gejala syarat aturan ini terpenuhi.</p>
+                                ) : (
+                                  <>
+                                    <ul className="mt-1 space-y-1">
+                                      {res.missingFacts.map(id => (
+                                        <li key={id} className="flex items-start gap-1.5">
+                                          <Square className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" aria-hidden="true" />
+                                          <span><span className="font-mono text-slate-500">{id}</span> {factNames[id] || ''}</span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                    <p className="mt-1 text-slate-500">
+                                      Jika gejala di atas juga dialami (sangat yakin), keyakinan bisa naik hingga{' '}
+                                      <strong className="text-slate-700">{res.potentialCfPercent.toLocaleString('id-ID')}%</strong>.
+                                      Periksa kembali kondisi kucing untuk gejala tersebut.
+                                    </p>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </details>
 
                           <details className="mt-2 text-xs">
                             <summary className="cursor-pointer text-teal-700 font-semibold">Lihat perhitungan CF</summary>

@@ -10,6 +10,8 @@
 //    lalu digabung satu per satu:
 //      CF gabungan = CF lama + CF baru x (1 - CF lama)
 // 3. Penyakit diurutkan dari CF gabungan tertinggi.
+// 4. Fasilitas penjelasan: setiap hasil membawa gejala yang terpenuhi, gejala yang
+//    belum terpenuhi, dan langkah perhitungannya, untuk menjawab "Mengapa?".
 
 // Pilihan keyakinan pengguna untuk setiap gejala yang dialami kucing.
 export const USER_CF_OPTIONS = [
@@ -68,17 +70,28 @@ export function evaluateForwardChaining(answers, rulesList, diseasesList) {
       return { factId, cfExpert, cfUser, cfHE, before: round(before), combined };
     });
 
+    // Fasilitas penjelasan: gejala syarat yang belum dialami, dan keyakinan yang
+    // bisa dicapai bila gejala-gejala itu ternyata juga dialami (CF pengguna 1.0).
+    const missingFacts = requiredFacts.filter(factId => answers[factId] === undefined);
+    const potentialCf = missingFacts.reduce(
+      (acc, factId) => round(acc + expertCf(rule, factId) * (1 - acc)),
+      combined
+    );
+
     const diseaseInfo = diseasesList.find(d => d.id === rule.disease_id);
     matchedResults.push({
       ruleId: rule.id,
       disease: diseaseInfo || { id: rule.disease_id, name: 'Penyakit Tidak Dikenal', severity: 'Sedang', description: '-', first_aid: '-' },
       matchedFacts,
+      missingFacts,
       requiredFacts,
       isExactMatch: matchedFacts.length === requiredFacts.length,
       matchPercentage: Math.round((matchedFacts.length / requiredFacts.length) * 100),
       cf: combined,
       cfPercent: Math.round(combined * 1000) / 10, // satu angka di belakang koma
       interpretation: interpretCf(combined),
+      potentialCf,
+      potentialCfPercent: Math.round(potentialCf * 1000) / 10,
       steps
     });
   }
