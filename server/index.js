@@ -12,6 +12,7 @@
 import express from 'express';
 import { pool, transaction } from './db.js';
 import { csrfGuard, loadSession, requireExpert, authRoutes } from './auth.js';
+import { evaluateForwardChaining, USER_CF_OPTIONS } from '../src/expertEngine.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -77,9 +78,9 @@ app.get('/api/data', route(async (req, res) => {
   const [facts, diseases, rules, history] = await Promise.all([
     pool.query('SELECT id, name, category FROM facts ORDER BY id'),
     pool.query('SELECT id, name, severity, description, first_aid FROM diseases ORDER BY id'),
-    pool.query('SELECT id, disease_id, required_fact_ids FROM rules ORDER BY id'),
+    pool.query('SELECT id, disease_id, required_fact_ids, fact_cf FROM rules ORDER BY id'),
     pool.query(`
-      SELECT l.id, l.created_at, l.cat_name, l.cat_age_months, l.selected_facts, l.diagnosed_disease_id,
+      SELECT l.id, l.created_at, l.cat_name, l.cat_age_months, l.selected_facts, l.user_cf, l.cf_result, l.diagnosed_disease_id,
              json_build_object('name', d.name, 'severity', d.severity) AS diseases
       FROM diagnosis_logs l
       LEFT JOIN diseases d ON d.id = l.diagnosed_disease_id
@@ -134,19 +135,40 @@ function readDisease(body) {
     severity,
     description: text(body.description, 'Deskripsi', { max: 2000 }),
     first_aid: text(body.first_aid, 'Penanganan', { max: 2000 }),
-    fact_ids: codeList(body.fact_ids, 'Gejala penyusun aturan')
+    fact_ids: codeList(body.fact_ids, 'Gejala penyusun aturan'),
+    fact_cf: body.fact_cf
   };
 }
 
-async function saveRule(db, diseaseId, factIds) {
+// CF pakar per gejala: wajib ada untuk setiap gejala aturan, 0.1 - 1.0.
+function readExpertCf(raw, factIds) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new BadRequest('CF pakar untuk setiap gejala wajib diisi.');
+  }
+  const out = {};
+  for (const id of factIds) {
+    const v = Number(raw[id]);
+    if (!Number.isFinite(v) || v < 0.1 || v > 1) {
+      throw new BadRequest(`CF pakar gejala ${id} harus antara 0.1 dan 1.0.`);
+    }
+    out[id] = Math.round(v * 100) / 100;
+  }
+  return out;
+}
+
+async function saveRule(db, diseaseId, factIds, rawCf) {
   // Pastikan semua gejala yang dipilih memang ada.
   const found = await db.query('SELECT id FROM facts WHERE id = ANY($1)', [factIds]);
   if (found.rowCount !== factIds.length) throw new BadRequest('Ada gejala yang tidak ditemukan.');
   const ordered = found.rows.map(r => r.id).sort();
+  const factCf = readExpertCf(rawCf, ordered);
 
-  const updated = await db.query('UPDATE rules SET required_fact_ids = $2 WHERE disease_id = $1', [diseaseId, ordered]);
+  const updated = await db.query(
+    'UPDATE rules SET required_fact_ids = $2, fact_cf = $3 WHERE disease_id = $1',
+    [diseaseId, ordered, factCf]
+  );
   if (updated.rowCount === 0) {
-    await db.query('INSERT INTO rules (disease_id, required_fact_ids) VALUES ($1, $2)', [diseaseId, ordered]);
+    await db.query('INSERT INTO rules (disease_id, required_fact_ids, fact_cf) VALUES ($1, $2, $3)', [diseaseId, ordered, factCf]);
   }
 }
 
@@ -158,7 +180,7 @@ app.post('/api/diseases', requireExpert, route(async (req, res) => {
       'INSERT INTO diseases (id, name, severity, description, first_aid) VALUES ($1, $2, $3, $4, $5)',
       [newId, d.name, d.severity, d.description, d.first_aid]
     );
-    await saveRule(db, newId, d.fact_ids);
+    await saveRule(db, newId, d.fact_ids, d.fact_cf);
     return newId;
   });
   res.status(201).json({ id });
@@ -173,7 +195,7 @@ app.put('/api/diseases/:id', requireExpert, route(async (req, res) => {
       [id, d.name, d.severity, d.description, d.first_aid]
     );
     if (r.rowCount === 0) throw new BadRequest(`Penyakit ${id} tidak ditemukan.`, 404);
-    await saveRule(db, id, d.fact_ids);
+    await saveRule(db, id, d.fact_ids, d.fact_cf);
   });
   res.json({ id });
 }));
@@ -246,13 +268,34 @@ app.post('/api/history', route(async (req, res) => {
   if (!Number.isInteger(age) || age < 0 || age > 360) {
     throw new BadRequest('Umur kucing harus diisi (0 bulan - 30 tahun).');
   }
-  const facts = codeList(req.body.selected_facts, 'Gejala');
-  const diseaseId = req.body.diagnosed_disease_id ? code(req.body.diagnosed_disease_id, 'Kode penyakit') : null;
+
+  // Jawaban pengguna: { kode gejala: CF pengguna }. Nilai CF hanya boleh dari pilihan yang ada.
+  const raw = req.body.answers;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequest('Gejala minimal 1.');
+  const facts = codeList(Object.keys(raw), 'Gejala');
+  if (facts.length > 100) throw new BadRequest('Terlalu banyak gejala.');
+  const allowed = USER_CF_OPTIONS.map(o => o.value);
+  const answers = {};
+  for (const id of facts) {
+    const v = Number(raw[id]);
+    if (!allowed.includes(v)) throw new BadRequest(`Tingkat keyakinan gejala ${id} tidak valid.`);
+    answers[id] = v;
+  }
+
+  // Diagnosa dihitung ulang di server dari aturan di database, sehingga hasil yang
+  // tersimpan tidak bisa dimanipulasi dari browser.
+  const [rules, diseases] = await Promise.all([
+    pool.query('SELECT id, disease_id, required_fact_ids, fact_cf FROM rules'),
+    pool.query('SELECT id, name FROM diseases')
+  ]);
+  const top = evaluateForwardChaining(answers, rules.rows, diseases.rows)[0] || null;
+
   await pool.query(
-    'INSERT INTO diagnosis_logs (cat_name, cat_age_months, selected_facts, diagnosed_disease_id) VALUES ($1, $2, $3, $4)',
-    [catName, age, facts, diseaseId]
+    `INSERT INTO diagnosis_logs (cat_name, cat_age_months, selected_facts, user_cf, diagnosed_disease_id, cf_result)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [catName, age, facts, answers, top?.disease.id || null, top ? top.cf : null]
   );
-  res.status(201).json({ ok: true });
+  res.status(201).json({ diagnosed_disease_id: top?.disease.id || null, cf: top ? top.cf : null });
 }));
 
 // ---------- Penangan error ----------

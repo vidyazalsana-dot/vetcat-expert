@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { api } from './api';
 import ExpertDashboard from './ExpertDashboard';
+import { hasExpertCf } from './expertEngine';
 import {
   PlusCircle,
   Pencil,
@@ -31,7 +32,8 @@ function nextId(fallbackPrefix, items) {
 }
 
 const emptyFact = { name: '', category: 'Umum' };
-const emptyDisease = { name: '', severity: 'Sedang', description: '', first_aid: '', fact_ids: [] };
+// fact_cf: CF pakar per gejala, mis. { G01: '0.8' } (string selama diketik di form).
+const emptyDisease = { name: '', severity: 'Sedang', description: '', first_aid: '', fact_ids: [], fact_cf: {} };
 
 export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
   const [section, setSection] = useState('dashboard');
@@ -125,17 +127,29 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
       severity: disease.severity || 'Sedang',
       description: disease.description || '',
       first_aid: disease.first_aid || '',
-      fact_ids: rule?.required_fact_ids || []
+      fact_ids: rule?.required_fact_ids || [],
+      fact_cf: Object.fromEntries(
+        (rule?.required_fact_ids || []).map(id => [id, hasExpertCf(rule, id) ? String(rule.fact_cf[id]) : ''])
+      )
     });
   };
 
   const toggleDiseaseFact = (id) => {
-    setDiseaseForm(prev => ({
-      ...prev,
-      fact_ids: prev.fact_ids.includes(id)
-        ? prev.fact_ids.filter(f => f !== id)
-        : [...prev.fact_ids, id]
-    }));
+    setDiseaseForm(prev => {
+      const removing = prev.fact_ids.includes(id);
+      const fact_cf = { ...prev.fact_cf };
+      if (removing) delete fact_cf[id];
+      else fact_cf[id] = fact_cf[id] ?? '';
+      return {
+        ...prev,
+        fact_ids: removing ? prev.fact_ids.filter(f => f !== id) : [...prev.fact_ids, id],
+        fact_cf
+      };
+    });
+  };
+
+  const setFactCf = (id, value) => {
+    setDiseaseForm(prev => ({ ...prev, fact_cf: { ...prev.fact_cf, [id]: value } }));
   };
 
   const handleSaveDisease = async (e) => {
@@ -145,6 +159,14 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
     if (diseaseForm.fact_ids.length === 0) {
       return showMessage('error', 'Pilih minimal 1 gejala sebagai aturan (rule) diagnosa.');
     }
+    const fact_cf = {};
+    for (const id of diseaseForm.fact_ids) {
+      const v = Number(String(diseaseForm.fact_cf[id] ?? '').replace(',', '.'));
+      if (diseaseForm.fact_cf[id] === '' || !Number.isFinite(v) || v < 0.1 || v > 1) {
+        return showMessage('error', `Isi CF pakar gejala ${id} dengan angka 0.1 - 1.0.`);
+      }
+      fact_cf[id] = v;
+    }
 
     // Server membuat kode penyakit baru secara otomatis, lalu menyimpan
     // penyakit dan aturannya sekaligus dalam satu transaksi.
@@ -153,7 +175,8 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
       severity: diseaseForm.severity,
       description: diseaseForm.description.trim(),
       first_aid: diseaseForm.first_aid.trim(),
-      fact_ids: diseaseForm.fact_ids
+      fact_ids: diseaseForm.fact_ids,
+      fact_cf
     };
 
     const ok = await perform(
@@ -360,9 +383,12 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
             {/* Pilih gejala untuk aturan */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className={labelCls}>Gejala Penyusun Aturan (Rule) *</label>
+                <label className={labelCls}>Gejala Penyusun Aturan + CF Pakar *</label>
                 <span className="text-[11px] font-bold px-2 py-0.5 bg-teal-50 text-teal-700 rounded-full">{diseaseForm.fact_ids.length} dipilih</span>
               </div>
+              <p className="text-[11px] text-slate-500">
+                CF pakar (0.1 - 1.0) = seberapa kuat gejala menandakan penyakit ini. Contoh: 1.0 sangat khas, 0.8 kuat, 0.6 sedang, 0.4 lemah.
+              </p>
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
@@ -385,14 +411,30 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
                     >
                       {checked ? <CheckSquare className="w-4 h-4 text-teal-600 shrink-0" /> : <Square className="w-4 h-4 text-slate-400 shrink-0" />}
                       <span className="font-mono text-xs font-bold text-teal-700">{f.id}</span>
-                      <span>{f.name}</span>
+                      <span className="flex-1">{f.name}</span>
+                      {checked && (
+                        <label className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                          <span className="text-[11px] font-semibold text-slate-500">CF</span>
+                          <input
+                            type="number"
+                            min="0.1"
+                            max="1"
+                            step="0.05"
+                            placeholder="0.1-1"
+                            aria-label={`CF pakar untuk gejala ${f.id}`}
+                            value={diseaseForm.fact_cf[f.id] ?? ''}
+                            onChange={e => setFactCf(f.id, e.target.value)}
+                            className={`w-20 px-2 py-1 text-xs border rounded-md focus:ring-2 focus:ring-teal-500 focus:outline-none ${diseaseForm.fact_cf[f.id] === '' ? 'border-amber-400 bg-amber-50' : 'border-slate-300'}`}
+                          />
+                        </label>
+                      )}
                     </div>
                   );
                 })}
               </div>
               {diseaseForm.fact_ids.length > 0 && (
                 <p className="text-[11px] text-slate-500 font-mono">
-                  IF ({facts.map(f => f.id).filter(id => diseaseForm.fact_ids.includes(id)).join(' AND ')}) THEN {editingDiseaseId || nextId('P', diseases)}
+                  IF ({facts.map(f => f.id).filter(id => diseaseForm.fact_ids.includes(id)).map(id => `${id}[${diseaseForm.fact_cf[id] || '?'}]`).join(' AND ')}) THEN {editingDiseaseId || nextId('P', diseases)}
                 </p>
               )}
             </div>
@@ -431,9 +473,14 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
                   {d.description && <p className="text-xs text-slate-600 mt-1">{d.description}</p>}
                   <p className="text-xs mt-2 font-mono text-slate-500">
                     {rule && rule.required_fact_ids?.length
-                      ? `IF (${rule.required_fact_ids.join(' AND ')}) THEN ${d.id}`
+                      ? `IF (${rule.required_fact_ids.map(id => `${id}[${hasExpertCf(rule, id) ? rule.fact_cf[id] : '?'}]`).join(' AND ')}) THEN ${d.id}`
                       : <span className="text-amber-600">Belum ada aturan — penyakit ini tidak akan terdiagnosa.</span>}
                   </p>
+                  {rule && rule.required_fact_ids?.some(id => !hasExpertCf(rule, id)) && (
+                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-2">
+                      CF pakar belum lengkap (tanda ?). Sementara dihitung dengan nilai bawaan 0.6 — klik Edit untuk mengisinya.
+                    </p>
+                  )}
                 </div>
               );
             })}

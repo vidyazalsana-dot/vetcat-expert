@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api, setUnauthorizedHandler } from './api';
-import { evaluateForwardChaining } from './expertEngine';
+import { evaluateForwardChaining, USER_CF_OPTIONS, DEFAULT_USER_CF } from './expertEngine';
 import ExpertPanel from './ExpertPanel';
 import ExpertLogin from './ExpertLogin';
 import {
@@ -82,7 +82,9 @@ const [facts, setFacts] = useState([]);
   const [loading, setLoading] = useState(true); // Mulai dengan status loading true
 
   const [catProfile, setCatProfile] = useState({ name: '', age: '', ageUnit: 'tahun' });
-  const [selectedFacts, setSelectedFacts] = useState([]);
+  // Gejala yang dipilih -> tingkat keyakinan pengguna (CF pengguna), mis. { G01: 0.8 }.
+  const [answers, setAnswers] = useState({});
+  const selectedFacts = useMemo(() => Object.keys(answers), [answers]);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeCategory, setActiveCategory] = useState('Semua');
   const [diagnosisResults, setDiagnosisResults] = useState(null);
@@ -152,9 +154,16 @@ const [facts, setFacts] = useState([]);
   }, [facts, activeCategory, searchTerm]);
 
   const handleToggleFact = (id) => {
-    setSelectedFacts(prev =>
-      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
-    );
+    setAnswers(prev => {
+      const next = { ...prev };
+      if (id in next) delete next[id];
+      else next[id] = DEFAULT_USER_CF;
+      return next;
+    });
+  };
+
+  const handleAnswerCf = (id, value) => {
+    setAnswers(prev => ({ ...prev, [id]: Number(value) }));
   };
 
   const handleRunForwardChaining = async () => {
@@ -178,8 +187,9 @@ const [facts, setFacts] = useState([]);
       return;
     }
 
-    const results = evaluateForwardChaining(selectedFacts, rules, diseases);
-    const facts = [...selectedFacts];
+    const answered = { ...answers };
+    const results = evaluateForwardChaining(answered, rules, diseases);
+    const facts = Object.keys(answered);
 
     setDiagnosisResults({
       timestamp: new Date().toISOString(),
@@ -193,7 +203,7 @@ const [facts, setFacts] = useState([]);
 
     // Riwayat disimpan otomatis. Diagnosa yang sama persis (nama, umur, gejala)
     // tidak disimpan dua kali bila tombol Proses diklik berulang.
-    const key = JSON.stringify([name.toLowerCase(), ageMonths, [...facts].sort()]);
+    const key = JSON.stringify([name.toLowerCase(), ageMonths, Object.entries(answered).sort()]);
     if (key === lastSavedKey.current) {
       setSaveStatus({ state: 'saved', text: 'Sudah tersimpan di riwayat' });
       return;
@@ -204,8 +214,7 @@ const [facts, setFacts] = useState([]);
       await api.saveHistory({
         cat_name: name,
         cat_age_months: ageMonths,
-        selected_facts: facts,
-        diagnosed_disease_id: results[0]?.disease?.id || null
+        answers: answered
       });
       lastSavedKey.current = key;
       setSaveStatus({ state: 'saved', text: 'Tersimpan otomatis di riwayat' });
@@ -384,9 +393,24 @@ const [facts, setFacts] = useState([]);
                               <span className="text-sm font-semibold text-slate-800">{fact.name}</span>
                             </div>
                           </div>
-                          <span className="text-[10px] text-teal-700 bg-teal-100 px-2 py-0.5 rounded font-medium">
-                            {fact.category || 'Umum'}
-                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isChecked && (
+                              <select
+                                aria-label={`Seberapa yakin kucing mengalami ${fact.name}`}
+                                value={answers[fact.id]}
+                                onClick={e => e.stopPropagation()}
+                                onChange={e => handleAnswerCf(fact.id, e.target.value)}
+                                className="text-xs border border-teal-300 bg-white rounded-lg px-2 py-1 focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                              >
+                                {USER_CF_OPTIONS.map(o => (
+                                  <option key={o.value} value={o.value}>{o.label} ({o.value.toFixed(1)})</option>
+                                ))}
+                              </select>
+                            )}
+                            <span className="text-[10px] text-teal-700 bg-teal-100 px-2 py-0.5 rounded font-medium">
+                              {fact.category || 'Umum'}
+                            </span>
+                          </div>
                         </div>
                       );
                     })
@@ -446,28 +470,77 @@ const [facts, setFacts] = useState([]);
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {diagnosisResults.results.map((res, idx) => (
-                      <div key={idx} className={`rounded-2xl p-4 border ${res.isExactMatch ? 'bg-emerald-50 border-emerald-400' : 'bg-slate-50 border-slate-200'}`}>
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <span className="text-[10px] font-bold text-teal-700 uppercase">
-                              {res.isExactMatch ? 'Exact Rule Match (100%)' : `Kesesuaian: ${res.matchPercentage}%`}
-                            </span>
-                            <h4 className="text-base font-bold text-slate-900">{res.disease?.name}</h4>
+                    {diagnosisResults.results.map((res, idx) => {
+                      const top = idx === 0;
+                      return (
+                        <div key={res.ruleId} className={`rounded-2xl p-4 border ${top ? 'bg-emerald-50 border-emerald-400' : 'bg-slate-50 border-slate-200'}`}>
+                          <div className="flex justify-between items-start gap-3">
+                            <div>
+                              <span className="text-[10px] font-bold text-teal-700 uppercase">
+                                {top ? 'Diagnosa utama · ' : ''}{res.interpretation}
+                              </span>
+                              <h4 className="text-base font-bold text-slate-900">{res.disease?.name}</h4>
+                            </div>
+                            {getSeverityBadge(res.disease?.severity)}
                           </div>
-                          {getSeverityBadge(res.disease?.severity)}
+
+                          {/* Tingkat keyakinan (Certainty Factor) */}
+                          <div className="mt-3">
+                            <div className="flex items-baseline justify-between">
+                              <span className="text-xs text-slate-600">Tingkat keyakinan (CF)</span>
+                              <span className="text-xl font-bold text-slate-900 tabular-nums">{res.cfPercent.toLocaleString('id-ID')}%</span>
+                            </div>
+                            <div className="h-2 mt-1 rounded-r bg-slate-200" role="presentation">
+                              <div className="h-2 bg-teal-600" style={{ width: `${Math.max(res.cfPercent, 1)}%`, borderRadius: '0 4px 4px 0' }} />
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-1">
+                              Gejala cocok {res.matchedFacts.length} dari {res.requiredFacts.length} ({res.matchPercentage}%)
+                            </p>
+                          </div>
+
+                          <details className="mt-2 text-xs">
+                            <summary className="cursor-pointer text-teal-700 font-semibold">Lihat perhitungan CF</summary>
+                            <p className="mt-2 text-slate-600">
+                              <strong>Aturan:</strong> IF ({res.requiredFacts.join(' AND ')}) THEN {res.disease?.id}
+                            </p>
+                            <table className="w-full mt-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
+                              <thead className="bg-slate-50 text-slate-600">
+                                <tr>
+                                  <th className="text-left px-2 py-1">Gejala</th>
+                                  <th className="text-right px-2 py-1">CF pakar</th>
+                                  <th className="text-right px-2 py-1">CF user</th>
+                                  <th className="text-right px-2 py-1">CF(H,E)</th>
+                                  <th className="text-right px-2 py-1">CF gabungan</th>
+                                </tr>
+                              </thead>
+                              <tbody className="tabular-nums">
+                                {res.steps.map((st, k) => (
+                                  <tr key={st.factId} className="border-t border-slate-100">
+                                    <td className="px-2 py-1 font-mono">{st.factId}</td>
+                                    <td className="px-2 py-1 text-right">{st.cfExpert}</td>
+                                    <td className="px-2 py-1 text-right">{st.cfUser}</td>
+                                    <td className="px-2 py-1 text-right">{st.cfHE}</td>
+                                    <td className="px-2 py-1 text-right" title={k === 0 ? 'CF gejala pertama' : `${st.before} + ${st.cfHE} × (1 − ${st.before})`}>
+                                      {st.combined}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                            <p className="mt-2 text-slate-500">
+                              CF(H,E) = CF pakar × CF user. CF gabungan = CF lama + CF baru × (1 − CF lama).
+                            </p>
+                          </details>
+
+                          {top && (
+                            <div className="mt-3 bg-white p-3 rounded-xl border border-emerald-200 text-xs space-y-1">
+                              <p><strong>Deskripsi:</strong> {res.disease?.description}</p>
+                              <p className="text-rose-700"><strong>Penanganan:</strong> {res.disease?.first_aid}</p>
+                            </div>
+                          )}
                         </div>
-                        <p className="text-xs text-slate-600 mt-2">
-                          <strong>Aturan Rule:</strong> IF ({res.requiredFacts.join(', ')}) THEN {res.disease?.id}
-                        </p>
-                        {res.isExactMatch && (
-                          <div className="mt-3 bg-white p-3 rounded-xl border border-emerald-200 text-xs space-y-1">
-                            <p><strong>Deskripsi:</strong> {res.disease?.description}</p>
-                            <p className="text-rose-700"><strong>Penanganan:</strong> {res.disease?.first_aid}</p>
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -503,6 +576,9 @@ const [facts, setFacts] = useState([]);
                         {log.diseases?.name
                           ? <strong className="text-teal-700">{log.diseases.name}</strong>
                           : <span className="italic">tidak ada aturan yang cocok</span>}
+                        {log.cf_result !== null && log.cf_result !== undefined && (
+                          <span className="ml-2 text-slate-600">· keyakinan {(Number(log.cf_result) * 100).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%</span>
+                        )}
                       </p>
                     </div>
                     <span className="text-xs text-slate-400">{new Date(log.created_at).toLocaleDateString('id-ID')}</span>
