@@ -186,6 +186,59 @@ app.delete('/api/diseases/:id', requireExpert, route(async (req, res) => {
   res.json({ id });
 }));
 
+// ---------- Dashboard statistik (khusus pakar) ----------
+const STAT_RANGES = [7, 30, 90];
+
+app.get('/api/stats', requireExpert, route(async (req, res) => {
+  // Rentang hari hanya boleh salah satu nilai yang diizinkan.
+  const days = STAT_RANGES.includes(Number(req.query.days)) ? Number(req.query.days) : 30;
+  // Batas awal: tengah malam WIB, (days - 1) hari yang lalu, sehingga hari ini ikut terhitung.
+  const since = `(date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') - make_interval(days => $1 - 1)) AT TIME ZONE 'Asia/Jakarta'`;
+
+  const [totals, topDiseases, topFacts, timeline] = await Promise.all([
+    pool.query(`
+      SELECT (SELECT count(*) FROM diagnosis_logs WHERE created_at >= ${since})::int AS diagnoses,
+             (SELECT count(*) FROM diagnosis_logs)::int AS diagnoses_all,
+             (SELECT count(*) FROM facts)::int     AS facts,
+             (SELECT count(*) FROM diseases)::int  AS diseases,
+             (SELECT count(*) FROM rules)::int     AS rules`, [days]),
+    pool.query(`
+      SELECT d.id, d.name, count(*)::int AS total
+        FROM diagnosis_logs l JOIN diseases d ON d.id = l.diagnosed_disease_id
+       WHERE l.created_at >= ${since}
+       GROUP BY d.id, d.name
+       ORDER BY total DESC, d.id
+       LIMIT 10`, [days]),
+    pool.query(`
+      SELECT f.id, f.name, count(*)::int AS total
+        FROM diagnosis_logs l
+        CROSS JOIN LATERAL unnest(l.selected_facts) AS s(fact_id)
+        JOIN facts f ON f.id = s.fact_id
+       WHERE l.created_at >= ${since}
+       GROUP BY f.id, f.name
+       ORDER BY total DESC, f.id
+       LIMIT 10`, [days]),
+    pool.query(`
+      SELECT to_char(day, 'YYYY-MM-DD') AS date, count(l.id)::int AS total
+        FROM generate_series(
+               date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') - make_interval(days => $1 - 1),
+               date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta'),
+               interval '1 day') AS day
+        LEFT JOIN diagnosis_logs l
+               ON date_trunc('day', l.created_at AT TIME ZONE 'Asia/Jakarta') = day
+       GROUP BY day
+       ORDER BY day`, [days])
+  ]);
+
+  res.json({
+    days,
+    totals: totals.rows[0],
+    topDiseases: topDiseases.rows,
+    topFacts: topFacts.rows,
+    timeline: timeline.rows
+  });
+}));
+
 // ---------- Riwayat diagnosa ----------
 app.post('/api/history', route(async (req, res) => {
   const catName = text(req.body.cat_name, 'Nama kucing', { required: true, max: 100 });

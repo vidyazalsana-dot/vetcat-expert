@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { api } from './api';
+import ExpertDashboard from './ExpertDashboard';
 import {
   PlusCircle,
   Pencil,
@@ -10,7 +11,8 @@ import {
   Stethoscope,
   CheckSquare,
   Square,
-  Search
+  Search,
+  LayoutDashboard
 } from 'lucide-react';
 
 const SEVERITIES = ['Ringan', 'Sedang', 'Bahaya', 'Darurat'];
@@ -32,7 +34,7 @@ const emptyFact = { name: '', category: 'Umum' };
 const emptyDisease = { name: '', severity: 'Sedang', description: '', first_aid: '', fact_ids: [] };
 
 export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
-  const [section, setSection] = useState('facts');
+  const [section, setSection] = useState('dashboard');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
 
@@ -184,6 +186,12 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
         </div>
         <div className="flex bg-slate-200 p-1 rounded-xl">
           <button
+            onClick={() => setSection('dashboard')}
+            className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 cursor-pointer ${section === 'dashboard' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-600'}`}
+          >
+            <LayoutDashboard className="w-4 h-4" /> Dashboard
+          </button>
+          <button
             onClick={() => setSection('facts')}
             className={`px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 cursor-pointer ${section === 'facts' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-600'}`}
           >
@@ -203,6 +211,8 @@ export default function ExpertPanel({ facts, diseases, rules, onDataChanged }) {
           {message.text}
         </div>
       )}
+
+      {section === 'dashboard' && <ExpertDashboard />}
 
       {section === 'facts' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

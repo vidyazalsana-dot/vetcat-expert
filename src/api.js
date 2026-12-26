@@ -37,6 +37,7 @@ export const api = {
   resendVerification: (email) => request('POST', '/api/auth/resend-verification', { email }),
 
   getAll: () => request('GET', '/api/data'),
+  getStats: (days) => request('GET', `/api/stats?days=${encodeURIComponent(days)}`),
 
   addFact: (fact) => request('POST', '/api/facts', fact),
   updateFact: (id, fact) => request('PUT', `/api/facts/${encodeURIComponent(id)}`, fact),
