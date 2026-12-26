@@ -1,26 +1,59 @@
-// Pengirim email (verifikasi akun).
-// Isi SMTP_* di .env untuk mengirim email sungguhan (Gmail App Password, Brevo, Resend, dll).
-// Jika SMTP_HOST kosong, email TIDAK dikirim: isinya dicetak di terminal server
+// Pengirim email (verifikasi akun) lewat API Brevo (https://www.brevo.com).
+// Email dikirim lewat HTTPS, bukan SMTP, sehingga tetap bekerja di hosting yang
+// memblokir port SMTP (misalnya paket gratis Render).
+//
+// Isi di .env (lokal) atau Environment (Render):
+//   BREVO_API_KEY = API key dari Brevo (SMTP & API -> API Keys)
+//   MAIL_FROM     = "VetCat Expert <alamat@gmail.com>", alamatnya harus sudah
+//                   diverifikasi di Brevo (Senders, Domains & Dedicated IPs -> Senders)
+//
+// Jika BREVO_API_KEY kosong, email TIDAK dikirim: isinya dicetak di terminal/log server
 // (mode pengembangan), supaya fitur tetap bisa dicoba tanpa layanan email.
-import nodemailer from 'nodemailer';
 
-const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, MAIL_FROM } = process.env;
-
-const transporter = SMTP_HOST
-  ? nodemailer.createTransport({
-      host: SMTP_HOST,
-      port: Number(SMTP_PORT) || 587,
-      secure: Number(SMTP_PORT) === 465,
-      auth: SMTP_USER ? { user: SMTP_USER, pass: SMTP_PASS } : undefined
-    })
-  : null;
+const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
+const { BREVO_API_KEY, MAIL_FROM } = process.env;
 
 export const APP_URL = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+
+// "VetCat Expert <alamat@gmail.com>" -> { name: 'VetCat Expert', email: 'alamat@gmail.com' }
+export function parseSender(value) {
+  const v = String(value || '').trim();
+  const m = v.match(/^(.*)<\s*([^<>\s]+@[^<>\s]+)\s*>$/);
+  if (m) return { name: m[1].trim().replace(/^"|"$/g, '') || 'VetCat Expert', email: m[2] };
+  if (/^[^\s@]+@[^\s@]+$/.test(v)) return { name: 'VetCat Expert', email: v };
+  return null;
+}
+
+const sender = parseSender(MAIL_FROM);
+if (BREVO_API_KEY && !sender) {
+  console.warn('[email] MAIL_FROM belum diisi dengan benar, contoh: "VetCat Expert <alamat@gmail.com>"');
+}
 
 // Mencegah nama pengguna disisipi HTML di dalam email.
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
 ));
+
+async function sendWithBrevo({ to, name, subject, text, html }) {
+  if (!sender) throw new Error('MAIL_FROM tidak valid.');
+  const res = await fetch(BREVO_URL, {
+    method: 'POST',
+    headers: { 'api-key': BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({
+      sender,
+      to: [{ email: to, name }],
+      subject,
+      textContent: text,
+      htmlContent: html
+    }),
+    signal: AbortSignal.timeout(10_000)
+  });
+  if (!res.ok) {
+    // Pesan dari Brevo hanya dicetak di log server (tanpa API key), tidak dikirim ke browser.
+    const detail = await res.json().catch(() => ({}));
+    throw new Error(`Brevo menolak email (HTTP ${res.status}): ${detail.code || ''} ${detail.message || ''}`.trim());
+  }
+}
 
 export async function sendVerificationEmail({ to, name, token }) {
   const link = `${APP_URL}/?verify=${encodeURIComponent(token)}`;
@@ -39,10 +72,10 @@ export async function sendVerificationEmail({ to, name, token }) {
       <p style="font-size:12px;color:#64748b">Link berlaku 24 jam dan hanya bisa dipakai sekali.<br>Jika kamu tidak merasa mendaftar, abaikan email ini.</p>
     </div>`;
 
-  if (!transporter) {
+  if (!BREVO_API_KEY) {
     console.log('\n[EMAIL - mode pengembangan, tidak benar-benar dikirim]');
     console.log(`Kepada : ${to}\nSubjek : ${subject}\nLink   : ${link}\n`);
     return;
   }
-  await transporter.sendMail({ from: MAIL_FROM || SMTP_USER, to, subject, text, html });
+  await sendWithBrevo({ to, name, subject, text, html });
 }

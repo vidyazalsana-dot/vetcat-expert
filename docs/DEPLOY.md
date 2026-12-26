@@ -34,7 +34,7 @@ Konfigurasi Render ada di [`render.yaml`](../render.yaml).
    |---|---|
    | `DATABASE_URL` | connection string Neon (Dashboard Neon → Connect; pilih yang **pooled**) |
    | `APP_URL` | kosongkan dulu; isi setelah alamat Render diketahui |
-   | `SMTP_*`, `MAIL_FROM` | boleh dikosongkan (lihat bagian email) |
+   | `BREVO_API_KEY`, `MAIL_FROM` | API key Brevo dan alamat pengirim terverifikasi (lihat bagian email) |
 
 4. Klik **Apply**. Render menjalankan:
    - build: `npm ci --include=dev && npm run build && node server/migrate.js`
@@ -56,7 +56,19 @@ di tahap build, dan aman dijalankan berulang kali.
 
 ## Email verifikasi
 
-Kalau `SMTP_HOST` kosong, link verifikasi pendaftar dicetak di **Logs** Render, bukan dikirim.
+Email dikirim lewat **API Brevo** (HTTPS), bukan SMTP, karena paket gratis Render memblokir port SMTP.
+
+1. Daftar di https://www.brevo.com (paket gratis: 300 email/hari).
+2. **Senders, Domains & Dedicated IPs → Senders → Add a sender**: masukkan alamat email
+   pengirim, lalu klik link konfirmasi yang dikirim Brevo ke alamat itu.
+3. **SMTP & API → API Keys → Generate a new API key**. Salin key-nya (hanya tampil sekali).
+4. Isi di Render (Environment) dan di `.env` lokal:
+   ```
+   BREVO_API_KEY=xkeysib-...
+   MAIL_FROM="VetCat Expert <alamat-pengirim@gmail.com>"
+   ```
+
+Kalau `BREVO_API_KEY` kosong, link verifikasi pendaftar dicetak di **Logs** Render, bukan dikirim.
 Pendaftar tetap harus disetujui developer (`EXPERT_APPROVAL=true`), jadi tidak ada orang asing
 yang otomatis menjadi pakar.
 
