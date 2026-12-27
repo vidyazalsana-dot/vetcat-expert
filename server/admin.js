@@ -8,8 +8,11 @@
 //   npm run admin -- logs --event login_failed
 //   npm run admin -- accounts                 daftar semua akun pakar + statusnya
 //   npm run admin -- approve <username>       setujui akun (setelah email terverifikasi)
+//   npm run admin -- link <username> [--url https://alamat-aplikasi]
+//                                             buat link verifikasi email tanpa mengirim email
 //   npm run admin -- revoke <username>        cabut persetujuan + paksa logout
-import { pool } from './db.js';
+import { pool, transaction } from './db.js';
+import { hashToken, newToken, VERIFY_HOURS } from './auth.js';
 
 const EVENT_LABEL = {
   signup: 'Daftar akun',
@@ -72,6 +75,31 @@ async function showAccounts() {
   })));
 }
 
+// Membuat link verifikasi baru dan mencetaknya di terminal (tanpa email).
+// Link lama milik akun itu tidak berlaku lagi. Hanya bisa dijalankan pemegang .env (developer).
+async function verificationLink(username, args) {
+  const { rows } = await pool.query(
+    'SELECT id, username, email, email_verified_at FROM experts WHERE username = lower($1)', [username]
+  );
+  const expert = rows[0];
+  if (!expert) return console.error(`Akun "${username}" tidak ditemukan.`);
+  if (expert.email_verified_at) return console.log(`Email akun "${expert.username}" sudah diverifikasi. Lanjutkan dengan: npm run admin -- approve ${expert.username}`);
+
+  const token = newToken();
+  await transaction(async (db) => {
+    await db.query('DELETE FROM email_verifications WHERE expert_id = $1', [expert.id]);
+    await db.query(
+      `INSERT INTO email_verifications (token_hash, expert_id, expires_at)
+       VALUES ($1, $2, now() + make_interval(hours => $3))`,
+      [hashToken(token), expert.id, VERIFY_HOURS]
+    );
+  });
+  const base = option(args, 'url', process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  console.log(`Link verifikasi untuk "${expert.username}" (${expert.email}), berlaku ${VERIFY_HOURS} jam, sekali pakai:\n`);
+  console.log(`  ${base}/?verify=${token}\n`);
+  console.log('Buka link di browser. Setelah itu setujui akunnya: npm run admin -- approve ' + expert.username);
+}
+
 async function approve(username) {
   const { rows } = await pool.query('SELECT email_verified_at, approved_at FROM experts WHERE username = lower($1)', [username]);
   if (!rows[0]) return console.error(`Akun "${username}" tidak ditemukan.`);
@@ -93,12 +121,14 @@ try {
   if (command === 'logs') await showLogs(args);
   else if (command === 'accounts') await showAccounts();
   else if (command === 'approve' && args[0]) await approve(args[0]);
+  else if (command === 'link' && args[0] && !args[0].startsWith('--')) await verificationLink(args[0], args.slice(1));
   else if (command === 'revoke' && args[0]) await revoke(args[0]);
   else {
     console.log(`Perintah:
   npm run admin -- logs [--limit 50] [--user <username>] [--event <jenis>]
   npm run admin -- accounts
   npm run admin -- approve <username>
+  npm run admin -- link <username> [--url https://alamat-aplikasi]
   npm run admin -- revoke <username>
 
 Jenis event: ${Object.keys(EVENT_LABEL).join(', ')}`);

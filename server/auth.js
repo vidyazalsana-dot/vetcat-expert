@@ -29,7 +29,7 @@ const scrypt = promisify(crypto.scrypt);
 
 export const SESSION_COOKIE = 'vetcat_session';
 const SESSION_HOURS = 8;
-const VERIFY_HOURS = 24;
+export const VERIFY_HOURS = 24;
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
 const EMAIL_RE = /^[^\s@<>()[\],;:"]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -57,8 +57,8 @@ async function verifyPassword(password, stored) {
 // Hash palsu untuk dicek saat username tidak ada, agar waktu respons tetap sama.
 const DUMMY_HASH = await hashPassword(crypto.randomBytes(16).toString('hex'));
 
-const hashToken = token => crypto.createHash('sha256').update(token).digest('hex');
-const newToken = () => crypto.randomBytes(32).toString('base64url');
+export const hashToken = token => crypto.createHash('sha256').update(token).digest('hex');
+export const newToken = () => crypto.randomBytes(32).toString('base64url');
 
 // ---------- Validasi ----------
 export function validateUsername(username) {

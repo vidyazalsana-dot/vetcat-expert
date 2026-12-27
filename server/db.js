@@ -7,8 +7,12 @@ if (!process.env.DATABASE_URL) {
   throw new Error('DATABASE_URL belum diisi (file .env di lokal, atau Environment Variables di hosting).');
 }
 
+// Library pg sudah memperlakukan sslmode=require sebagai verify-full (sertifikat server dicek).
+// Ditulis eksplisit agar perilakunya sama dan peringatan "SECURITY WARNING" tidak muncul.
+const connectionString = process.env.DATABASE_URL.replace(/([?&]sslmode=)(prefer|require|verify-ca)\b/, '$1verify-full');
+
 export const pool = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString,
   max: 5
 });
 
