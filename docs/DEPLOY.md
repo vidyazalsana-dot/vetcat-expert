@@ -1,74 +1,71 @@
-# Deploy VetCat Expert ke Render
+# Deploy VetCat Expert ke Vercel
 
-Aplikasi berjalan sebagai **satu layanan web** di Render:
+Paket **Hobby** Vercel gratis untuk proyek pribadi dan tidak meminta kartu kredit.
 
 ```
-Browser ──HTTPS──> Render (Express)
-                     ├── /        halaman React (folder dist/, hasil npm run build)
-                     └── /api/... API
-                                   └──> database Neon (PostgreSQL)
+Browser ──HTTPS──> Vercel
+                     ├── /           halaman React (dist/, dilayani CDN Vercel)
+                     └── /api/...    serverless function (api/index.js → Express di server/app.js)
+                                       └──> database Neon (PostgreSQL)
 ```
 
-Frontend dan API sengaja berada di satu alamat. Cookie login memakai `SameSite=Strict`,
-jadi login tidak akan bekerja kalau frontend dan API dipisah ke domain berbeda.
+Frontend dan API berada di satu alamat. Cookie login memakai `SameSite=Strict`, jadi
+login tidak akan bekerja kalau keduanya dipisah ke domain berbeda.
 
-Konfigurasi Render ada di [`render.yaml`](../render.yaml).
+Konfigurasi Vercel ada di [`vercel.json`](../vercel.json): build, routing `/api` ke function,
+fallback halaman React, dan header keamanan.
 
 ## Sebelum deploy (sekali saja, di komputer sendiri)
 
-1. Pastikan semua perubahan sudah di-push ke GitHub (`git status` bersih, `git push`).
+1. Pastikan semua perubahan sudah di-push ke GitHub (`git status` bersih).
 2. Buat akun demo baca-saja untuk rekruter/penguji:
    ```
    npm run expert:create -- demo --demo
    ```
-   Akun ini bisa melihat dashboard dan data, tetapi server menolak setiap perubahan (403).
 3. Isi CF pakar yang asli untuk setiap penyakit (Input Pakar → Diagnosa → Edit).
 
 ## Deploy pertama
 
-1. Daftar di https://render.com memakai akun GitHub.
-2. Klik **New → Blueprint**, pilih repo `vetcat-expert`. Render membaca `render.yaml`.
-3. Render meminta nilai variabel rahasia:
+1. Buka https://vercel.com/signup, pilih **Hobby**, lalu **Continue with GitHub**.
+2. **Add New… → Project**, pilih repo `vetcat-expert`, klik **Import**.
+3. Biarkan pengaturan build apa adanya (dibaca dari `vercel.json`).
+4. Buka **Environment Variables** dan tambahkan:
 
-   | Variabel | Isi |
+   | Key | Value |
    |---|---|
-   | `DATABASE_URL` | connection string Neon (Dashboard Neon → Connect; pilih yang **pooled**) |
-   | `APP_URL` | kosongkan dulu; isi setelah alamat Render diketahui |
-   | `BREVO_API_KEY`, `MAIL_FROM` | API key Brevo dan alamat pengirim terverifikasi (lihat bagian email) |
+   | `DATABASE_URL` | connection string Neon (Connect → pilih yang **pooled**) |
+   | `EXPERT_APPROVAL` | `true` |
+   | `BREVO_API_KEY` | API key Brevo (boleh menyusul) |
+   | `MAIL_FROM` | `VetCat Expert <alamat@gmail.com>` (boleh menyusul) |
 
-4. Klik **Apply**. Render menjalankan:
-   - build: `npm ci --include=dev && npm run build && node server/migrate.js`
-   - start: `npm start`
-5. Setelah status **Live**, salin alamat aplikasi (mis. `https://vetcat-expert.onrender.com`),
-   isi ke `APP_URL` di **Environment**, lalu simpan (Render deploy ulang otomatis).
+   `APP_URL` tidak perlu diisi: link di email otomatis memakai alamat produksi Vercel.
+5. Klik **Deploy** dan tunggu sampai muncul **Congratulations**.
 
 ## Mengecek hasil deploy
 
-- `https://<alamat>/healthz` harus menampilkan `{"ok":true}`.
+- `https://<alamat>/api/health` harus menampilkan `{"ok":true,"path":"/api/health"}`.
 - Buka aplikasi, jalankan satu diagnosa, cek muncul di Riwayat.
 - Login dengan akun demo: dashboard tampil, tidak ada tombol tambah/edit/hapus.
 - Login dengan akun pakar: bisa mengubah data.
 
+Kalau ada error, buka project di Vercel → **Logs** (error server) atau **Deployments** →
+deployment terakhir → **Build Logs** (error saat build).
+
 ## Update aplikasi
 
 Setiap `git push` ke `main` memicu deploy ulang otomatis. Migrasi database ikut dijalankan
-di tahap build, dan aman dijalankan berulang kali.
+di tahap build dan aman dijalankan berulang kali. Mengubah Environment Variables baru berlaku
+setelah **Redeploy** (Deployments → titik tiga → Redeploy).
 
-## Email verifikasi
-
-Email dikirim lewat **API Brevo** (HTTPS), bukan SMTP, karena paket gratis Render memblokir port SMTP.
+## Email verifikasi (Brevo)
 
 1. Daftar di https://www.brevo.com (paket gratis: 300 email/hari).
 2. **Senders, Domains & Dedicated IPs → Senders → Add a sender**: masukkan alamat email
    pengirim, lalu klik link konfirmasi yang dikirim Brevo ke alamat itu.
 3. **SMTP & API → API Keys → Generate a new API key**. Salin key-nya (hanya tampil sekali).
-4. Isi di Render (Environment) dan di `.env` lokal:
-   ```
-   BREVO_API_KEY=xkeysib-...
-   MAIL_FROM="VetCat Expert <alamat-pengirim@gmail.com>"
-   ```
+4. Isi `BREVO_API_KEY` dan `MAIL_FROM` di Vercel (dan di `.env` lokal bila perlu), lalu Redeploy.
 
-Kalau `BREVO_API_KEY` kosong, link verifikasi pendaftar dicetak di **Logs** Render, bukan dikirim.
+Kalau `BREVO_API_KEY` kosong, link verifikasi pendaftar hanya dicetak di **Logs** Vercel.
 Pendaftar tetap harus disetujui developer (`EXPERT_APPROVAL=true`), jadi tidak ada orang asing
 yang otomatis menjadi pakar.
 
@@ -76,8 +73,11 @@ Menyetujui akun dan membaca riwayat login dilakukan dari komputer sendiri (memak
 Neon yang sama): `npm run admin -- accounts`, `npm run admin -- approve <username>`,
 `npm run admin -- logs`.
 
-## Batasan paket gratis
+## Catatan teknis
 
-- Layanan tidur setelah ±15 menit tanpa pengunjung. Pengunjung berikutnya menunggu
-  ±1 menit saat server bangun.
-- Neon paket gratis juga menidurkan database saat tidak dipakai; request pertama sedikit lebih lambat.
+- Pembatas percobaan login/daftar disimpan di tabel `rate_limits` (bukan di memori), karena
+  setiap request bisa ditangani instance function yang berbeda.
+- Di Vercel, `X-Forwarded-For` diisi ulang oleh proxy Vercel, sehingga IP di riwayat login
+  adalah IP asli pengguna.
+- Request pertama setelah lama tidak dipakai sedikit lebih lambat (function dan database Neon
+  perlu "bangun"), biasanya beberapa detik.

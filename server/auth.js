@@ -87,27 +87,43 @@ class AuthError extends Error {
 }
 
 // ---------- Pembatas percobaan ----------
-function createLimiter(windowMs, max) {
-  const hits = new Map(); // key -> { count, first }
-  const fresh = (key) => {
-    const h = hits.get(key);
-    if (h && Date.now() - h.first > windowMs) hits.delete(key);
-    return hits.get(key);
-  };
+// Penghitung disimpan di tabel rate_limits (bukan di memori server), agar tetap berlaku
+// walaupun request ditangani oleh instance server yang berbeda-beda (serverless).
+// Jendela waktu dihitung sejak percobaan pertama, seperti sebelumnya.
+function createLimiter(bucket, windowMs, max) {
+  const clean = keys => keys.map(k => String(k).slice(0, 200));
   return {
-    isLocked: key => (fresh(key)?.count || 0) >= max,
-    hit: (key) => {
-      const h = fresh(key);
-      if (h) h.count += 1;
-      else hits.set(key, { count: 1, first: Date.now() });
+    async anyLocked(keys) {
+      const { rows } = await pool.query(
+        `SELECT 1 FROM rate_limits
+          WHERE bucket = $1 AND key = ANY($2) AND reset_at > now() AND count >= $3 LIMIT 1`,
+        [bucket, clean(keys), max]
+      );
+      return rows.length > 0;
     },
-    reset: key => hits.delete(key)
+    async hitAll(keys) {
+      for (const key of clean(keys)) {
+        await pool.query(
+          `INSERT INTO rate_limits (bucket, key, count, reset_at)
+           VALUES ($1, $2, 1, now() + make_interval(secs => $3))
+           ON CONFLICT (bucket, key) DO UPDATE SET
+             count    = CASE WHEN rate_limits.reset_at <= now() THEN 1 ELSE rate_limits.count + 1 END,
+             reset_at = CASE WHEN rate_limits.reset_at <= now() THEN EXCLUDED.reset_at ELSE rate_limits.reset_at END`,
+          [bucket, key, windowMs / 1000]
+        );
+      }
+      // Sesekali bersihkan penghitung yang sudah kedaluwarsa.
+      if (Math.random() < 0.05) await pool.query('DELETE FROM rate_limits WHERE reset_at <= now()');
+    },
+    async resetAll(keys) {
+      await pool.query('DELETE FROM rate_limits WHERE bucket = $1 AND key = ANY($2)', [bucket, clean(keys)]);
+    }
   };
 }
 
-const loginLimiter = createLimiter(15 * 60 * 1000, 5);   // 5 gagal / 15 menit
-const signupLimiter = createLimiter(60 * 60 * 1000, 5);  // 5 daftar / jam / IP
-const resendLimiter = createLimiter(60 * 60 * 1000, 3);  // 3 kirim ulang / jam
+const loginLimiter = createLimiter('login', 15 * 60 * 1000, 5);   // 5 gagal / 15 menit
+const signupLimiter = createLimiter('signup', 60 * 60 * 1000, 5); // 5 daftar / jam / IP
+const resendLimiter = createLimiter('resend', 60 * 60 * 1000, 3); // 3 kirim ulang / jam
 
 // ---------- Riwayat (audit log) ----------
 // Pencatatan tidak boleh menggagalkan proses utama, jadi error-nya hanya dicetak.
@@ -136,7 +152,7 @@ function cookieOptions() {
   return {
     httpOnly: true,
     sameSite: 'strict',
-    secure: process.env.NODE_ENV === 'production',
+    secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
     path: '/api',
     maxAge: SESSION_HOURS * 60 * 60 * 1000
   };
@@ -217,7 +233,7 @@ export function authRoutes(app, route) {
   // ----- Daftar -----
   app.post('/api/auth/signup', authRoute(async (req, res) => {
     const ipKey = `ip:${req.ip}`;
-    if (signupLimiter.isLocked(ipKey)) {
+    if (await signupLimiter.anyLocked([ipKey])) {
       throw new AuthError('Terlalu banyak pendaftaran dari jaringan ini. Coba lagi nanti.', 429);
     }
 
@@ -232,7 +248,7 @@ export function authRoutes(app, route) {
     if (!validateEmail(email)) throw new AuthError('Format email tidak valid.');
     if (!validatePassword(password)) throw new AuthError('Password minimal 8 karakter dan harus berisi huruf serta angka.');
 
-    signupLimiter.hit(ipKey);
+    await signupLimiter.hitAll([ipKey]);
     // Hash dibuat lebih dulu agar waktu respons sama, baik email sudah terdaftar atau belum.
     const passwordHash = await hashPassword(password);
     const taken = await pool.query(
@@ -303,8 +319,8 @@ export function authRoutes(app, route) {
     const email = str(req.body.email).trim().toLowerCase();
     if (!validateEmail(email)) throw new AuthError('Format email tidak valid.');
     const keys = [`ip:${req.ip}`, `e:${email}`];
-    if (keys.some(resendLimiter.isLocked)) throw new AuthError('Terlalu sering meminta link. Coba lagi dalam 1 jam.', 429);
-    keys.forEach(resendLimiter.hit);
+    if (await resendLimiter.anyLocked(keys)) throw new AuthError('Terlalu sering meminta link. Coba lagi dalam 1 jam.', 429);
+    await resendLimiter.hitAll(keys);
 
     const { rows } = await pool.query(
       'SELECT id, username, full_name, email FROM experts WHERE lower(email) = $1 AND email_verified_at IS NULL',
@@ -328,7 +344,7 @@ export function authRoutes(app, route) {
     const password = str(req.body.password);
     const keys = [`u:${username}`, `ip:${req.ip}`];
 
-    if (keys.some(loginLimiter.isLocked)) {
+    if (await loginLimiter.anyLocked(keys)) {
       await logEvent(req, 'login_locked', { username });
       throw new AuthError('Terlalu banyak percobaan login. Coba lagi dalam 15 menit.', 429);
     }
@@ -345,11 +361,11 @@ export function authRoutes(app, route) {
     const ok = await verifyPassword(password, expert ? expert.password_hash : DUMMY_HASH);
 
     if (!expert || !ok) {
-      keys.forEach(loginLimiter.hit);
+      await loginLimiter.hitAll(keys);
       await logEvent(req, 'login_failed', { username, expertId: expert?.id });
       throw new AuthError('Username atau password salah.', 401);
     }
-    keys.forEach(loginLimiter.reset);
+    await loginLimiter.resetAll(keys);
 
     // Status akun hanya diberitahukan setelah password terbukti benar.
     if (!expert.email_verified_at) {

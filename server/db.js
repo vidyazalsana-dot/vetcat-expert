@@ -4,8 +4,7 @@
 import pg from 'pg';
 
 if (!process.env.DATABASE_URL) {
-  console.error('DATABASE_URL belum diisi di file .env');
-  process.exit(1);
+  throw new Error('DATABASE_URL belum diisi (file .env di lokal, atau Environment Variables di hosting).');
 }
 
 export const pool = new pg.Pool({

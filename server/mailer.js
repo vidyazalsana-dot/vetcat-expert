@@ -13,7 +13,11 @@
 const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
 const { BREVO_API_KEY, MAIL_FROM } = process.env;
 
-export const APP_URL = (process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+// Alamat aplikasi untuk link di email. Di Vercel, bila APP_URL kosong, dipakai alamat produksi
+// yang diisi otomatis oleh Vercel (VERCEL_PROJECT_PRODUCTION_URL).
+const vercelUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+export const APP_URL = (process.env.APP_URL || (vercelUrl ? `https://${vercelUrl}` : 'http://localhost:5173'))
+  .replace(/\/+$/, '');
 
 // "VetCat Expert <alamat@gmail.com>" -> { name: 'VetCat Expert', email: 'alamat@gmail.com' }
 export function parseSender(value) {
