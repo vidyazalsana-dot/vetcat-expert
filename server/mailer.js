@@ -66,7 +66,15 @@ async function sendWithBrevo({ to, name, subject, text, html }) {
   if (!res.ok) {
     // Pesan dari Brevo hanya dicetak di log server (tanpa API key), tidak dikirim ke browser.
     const detail = await res.json().catch(() => ({}));
-    const hint = res.status === 401 ? ` [${describeKey(BREVO_API_KEY)}]` : '';
+    const message = String(detail.message || '');
+    let hint = '';
+    if (/unrecognised IP/i.test(message)) {
+      hint = ' [IP server Vercel berubah-ubah: matikan pemblokiran IP di Brevo -> Security -> Authorized IPs]';
+    } else if (/not authorized for resource/i.test(message)) {
+      hint = ' [API key belum diberi izin mengirim email transaksional: buat key dengan Full access]';
+    } else if (res.status === 401) {
+      hint = ` [${describeKey(BREVO_API_KEY)}]`;
+    }
     throw new Error(`Brevo menolak email (HTTP ${res.status}): ${detail.code || ''} ${detail.message || ''}${hint}`.replace(/\s+/g, ' ').trim());
   }
 }
