@@ -127,11 +127,12 @@ const resendLimiter = createLimiter('resend', 60 * 60 * 1000, 3); // 3 kirim ula
 
 // ---------- Riwayat (audit log) ----------
 // Pencatatan tidak boleh menggagalkan proses utama, jadi error-nya hanya dicetak.
-async function logEvent(req, event, { username = null, expertId = null } = {}) {
+async function logEvent(req, event, { username = null, expertId = null, detail = null } = {}) {
   try {
     await pool.query(
-      'INSERT INTO login_logs (event, username, expert_id, ip, user_agent) VALUES ($1, $2, $3, $4, $5)',
-      [event, username ? String(username).slice(0, 64) : null, expertId, req.ip, String(req.get('User-Agent') || '').slice(0, 300)]
+      'INSERT INTO login_logs (event, username, expert_id, ip, user_agent, detail) VALUES ($1, $2, $3, $4, $5, $6)',
+      [event, username ? String(username).slice(0, 64) : null, expertId, req.ip,
+        String(req.get('User-Agent') || '').slice(0, 300), detail ? String(detail).slice(0, 500) : null]
     );
   } catch (err) {
     console.error('Gagal mencatat login_logs:', err.message);
@@ -266,6 +267,7 @@ export function authRoutes(app, route) {
     }
 
     // Akun dan token dibuat dalam satu transaksi: jika email gagal dikirim, akun dibatalkan.
+    let emailError = null;
     const expert = await transaction(async (db) => {
       const { rows } = await db.query(
         `INSERT INTO experts (username, full_name, email, password_hash)
@@ -275,10 +277,17 @@ export function authRoutes(app, route) {
       try {
         await issueVerification(db, rows[0]);
       } catch (err) {
-        console.error('Gagal mengirim email verifikasi:', err.message);
-        throw new AuthError('Email verifikasi gagal dikirim. Periksa alamat email atau coba lagi nanti.', 502);
+        emailError = err;
+        throw err;
       }
       return rows[0];
+    }).catch(async (err) => {
+      if (!emailError) throw err;
+      // Alasan dari layanan email dicatat untuk developer (npm run admin -- logs --event email_failed),
+      // pengguna hanya menerima pesan umum.
+      console.error('Gagal mengirim email verifikasi:', emailError.message);
+      await logEvent(req, 'email_failed', { username, detail: emailError.message });
+      throw new AuthError('Email verifikasi gagal dikirim. Periksa alamat email atau coba lagi nanti.', 502);
     });
 
     await logEvent(req, 'signup', { username, expertId: expert.id });
@@ -332,6 +341,7 @@ export function authRoutes(app, route) {
         await logEvent(req, 'verification_resent', { username: rows[0].username, expertId: rows[0].id });
       } catch (err) {
         console.error('Gagal mengirim ulang email verifikasi:', err.message);
+        await logEvent(req, 'email_failed', { username: rows[0].username, expertId: rows[0].id, detail: err.message });
       }
     }
     // Jawaban selalu sama, ada atau tidaknya akun dengan email tersebut.

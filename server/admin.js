@@ -24,7 +24,8 @@ const EVENT_LABEL = {
   login_locked: 'Login diblokir (terlalu banyak percobaan)',
   login_unverified: 'Login ditolak (email belum diverifikasi)',
   login_pending: 'Login ditolak (belum disetujui)',
-  logout: 'Logout'
+  logout: 'Logout',
+  email_failed: 'Email verifikasi GAGAL dikirim'
 };
 
 const fmt = d => (d ? new Date(d).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'medium' }) : '-');
@@ -39,7 +40,7 @@ async function showLogs(args) {
   const user = option(args, 'user', null);
   const event = option(args, 'event', null);
   const { rows } = await pool.query(
-    `SELECT created_at, event, username, ip, user_agent
+    `SELECT created_at, event, username, ip, user_agent, detail
        FROM login_logs
       WHERE ($1::text IS NULL OR username = lower($1))
         AND ($2::text IS NULL OR event = $2)
@@ -55,6 +56,9 @@ async function showLogs(args) {
     IP: r.ip || '-',
     Browser: (r.user_agent || '-').slice(0, 40)
   })));
+  // Keterangan (mis. alasan email gagal) dicetak utuh di bawah tabel agar tidak terpotong.
+  const withDetail = rows.filter(r => r.detail);
+  for (const r of withDetail) console.log(`\n[${fmt(r.created_at)}] ${r.username || '-'}: ${r.detail}`);
 }
 
 async function showAccounts() {
