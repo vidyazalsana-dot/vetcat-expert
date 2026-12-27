@@ -10,6 +10,8 @@
 //   npm run admin -- approve <username>       setujui akun (setelah email terverifikasi)
 //   npm run admin -- link <username> [--url https://alamat-aplikasi]
 //                                             buat link verifikasi email tanpa mengirim email
+//   npm run admin -- unblock [ip-atau-username]
+//                                             buka blokir pembatas login/daftar (tanpa argumen: semua)
 //   npm run admin -- revoke <username>        cabut persetujuan + paksa logout
 import { pool, transaction } from './db.js';
 import { hashToken, newToken, VERIFY_HOURS } from './auth.js';
@@ -104,6 +106,20 @@ async function verificationLink(username, args) {
   console.log('Buka link di browser. Setelah itu setujui akunnya: npm run admin -- approve ' + expert.username);
 }
 
+// Membuka blokir pembatas percobaan (login, daftar, kirim ulang link).
+// Tanpa argumen: hapus semua blokir. Dengan argumen: hanya untuk IP atau username itu.
+async function unblock(target) {
+  const keys = target ? [`ip:${target}`, `u:${target.toLowerCase()}`, `e:${target.toLowerCase()}`] : null;
+  const { rows } = await pool.query(
+    `DELETE FROM rate_limits WHERE ($1::text[] IS NULL OR key = ANY($1)) RETURNING bucket, key, count, reset_at`,
+    [keys]
+  );
+  if (rows.length === 0) return console.log(target ? `Tidak ada blokir untuk "${target}".` : 'Tidak ada blokir aktif.');
+  const active = rows.filter(r => new Date(r.reset_at) > new Date());
+  for (const r of active) console.log(`Dibuka: ${r.bucket} ${r.key} (${r.count}x percobaan)`);
+  console.log(`${active.length} blokir/penghitung aktif dibuka${rows.length > active.length ? `, ${rows.length - active.length} catatan kedaluwarsa dibersihkan` : ''}.`);
+}
+
 async function approve(username) {
   const { rows } = await pool.query('SELECT email_verified_at, approved_at FROM experts WHERE username = lower($1)', [username]);
   if (!rows[0]) return console.error(`Akun "${username}" tidak ditemukan.`);
@@ -125,6 +141,7 @@ try {
   if (command === 'logs') await showLogs(args);
   else if (command === 'accounts') await showAccounts();
   else if (command === 'approve' && args[0]) await approve(args[0]);
+  else if (command === 'unblock') await unblock(args[0]);
   else if (command === 'link' && args[0] && !args[0].startsWith('--')) await verificationLink(args[0], args.slice(1));
   else if (command === 'revoke' && args[0]) await revoke(args[0]);
   else {
@@ -133,6 +150,7 @@ try {
   npm run admin -- accounts
   npm run admin -- approve <username>
   npm run admin -- link <username> [--url https://alamat-aplikasi]
+  npm run admin -- unblock [ip-atau-username]
   npm run admin -- revoke <username>
 
 Jenis event: ${Object.keys(EVENT_LABEL).join(', ')}`);

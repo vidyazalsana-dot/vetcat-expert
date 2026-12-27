@@ -76,6 +76,16 @@ Mencabut akses akun dan memaksanya logout:
 npm run admin -- revoke budi
 ```
 
+Membuka blokir "Terlalu banyak percobaan/pendaftaran" untuk semua jaringan dan akun:
+```bash
+npm run admin -- unblock
+```
+
+Membuka blokir hanya untuk satu IP atau username (lihat IP-nya di `npm run admin -- logs`):
+```bash
+npm run admin -- unblock budi
+```
+
 Menampilkan bantuan semua perintah admin:
 ```bash
 npm run admin
@@ -206,8 +216,10 @@ curl -sI https://vetcat-expert.vercel.app/ | grep -iE "content-security|x-frame|
 npm run admin -- accounts
 npm run admin -- link budi --url https://vetcat-expert.vercel.app
 npm run admin -- approve budi
+npm run admin -- logs --event email_failed
 ```
 
 1. `accounts`: cari username pendaftar.
 2. `link`: buka link yang tercetak di browser (atau biarkan pendaftar mengklik email verifikasinya).
 3. `approve`: setelah itu pendaftar bisa login di Input Pakar.
+4. memberikan informasi email yang mencoba untuk mendaftar

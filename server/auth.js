@@ -117,6 +117,13 @@ function createLimiter(bucket, windowMs, max) {
     },
     async resetAll(keys) {
       await pool.query('DELETE FROM rate_limits WHERE bucket = $1 AND key = ANY($2)', [bucket, clean(keys)]);
+    },
+    // Membatalkan satu hitungan, untuk percobaan yang gagal karena kesalahan server (bukan pengguna).
+    async refundAll(keys) {
+      await pool.query(
+        'UPDATE rate_limits SET count = greatest(count - 1, 0) WHERE bucket = $1 AND key = ANY($2) AND reset_at > now()',
+        [bucket, clean(keys)]
+      );
     }
   };
 }
@@ -287,6 +294,8 @@ export function authRoutes(app, route) {
       // pengguna hanya menerima pesan umum.
       console.error('Gagal mengirim email verifikasi:', emailError.message);
       await logEvent(req, 'email_failed', { username, detail: emailError.message });
+      // Kegagalan layanan email bukan kesalahan pendaftar, jadi tidak dihitung pembatas.
+      await signupLimiter.refundAll([ipKey]);
       throw new AuthError('Email verifikasi gagal dikirim. Periksa alamat email atau coba lagi nanti.', 502);
     });
 
