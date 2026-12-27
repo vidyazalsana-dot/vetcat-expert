@@ -11,7 +11,18 @@
 // (mode pengembangan), supaya fitur tetap bisa dicoba tanpa layanan email.
 
 const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
-const { BREVO_API_KEY, MAIL_FROM } = process.env;
+// Tanda kutip dan spasi yang ikut tersalin ke kolom Environment Variables dibuang.
+const unquote = v => String(v || '').trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+const BREVO_API_KEY = unquote(process.env.BREVO_API_KEY);
+const MAIL_FROM = unquote(process.env.MAIL_FROM);
+
+// Ciri key tanpa membuka isinya: awalan (jenis key) dan panjang, untuk membantu mencari salah key.
+function describeKey(key) {
+  const prefix = (key.match(/^[a-z]+-/) || [''])[0];
+  if (prefix === 'xsmtpsib-') return 'ini SMTP key (xsmtpsib-), bukan API key: buat key di tab "API Keys" yang berawalan xkeysib-';
+  if (prefix === 'xkeysib-') return `jenis API key benar (xkeysib-, ${key.length} karakter): key salah, terhapus, atau belum Redeploy`;
+  return `awalan key tidak dikenal (${key.length} karakter): API key Brevo seharusnya berawalan xkeysib-`;
+}
 
 // Alamat aplikasi untuk link di email. Di Vercel, bila APP_URL kosong, dipakai alamat produksi
 // yang diisi otomatis oleh Vercel (VERCEL_PROJECT_PRODUCTION_URL).
@@ -55,7 +66,8 @@ async function sendWithBrevo({ to, name, subject, text, html }) {
   if (!res.ok) {
     // Pesan dari Brevo hanya dicetak di log server (tanpa API key), tidak dikirim ke browser.
     const detail = await res.json().catch(() => ({}));
-    throw new Error(`Brevo menolak email (HTTP ${res.status}): ${detail.code || ''} ${detail.message || ''}`.trim());
+    const hint = res.status === 401 ? ` [${describeKey(BREVO_API_KEY)}]` : '';
+    throw new Error(`Brevo menolak email (HTTP ${res.status}): ${detail.code || ''} ${detail.message || ''}${hint}`.replace(/\s+/g, ' ').trim());
   }
 }
 
